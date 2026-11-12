@@ -59,32 +59,68 @@ def build_field_provenance(report: Dict[str, Any]) -> Dict[str, Dict[str, str]]:
     v = gw.get("vendor")
     prov["lan.gateway.vendor"] = {"source": "oui:ieee", "status": "parsed" if (v and v != "N/D" and v != "Sconosciuto") else "unavailable"}
 
+    # Rilevamento sistema operativo per identificazione veritiera delle sorgenti Wi-Fi
+    sys_os = (report.get("system") or {}).get("os")
+    if not sys_os:
+        try:
+            from core.platform_info import is_linux, is_windows
+            if is_linux():
+                sys_os = "Linux"
+            elif is_windows():
+                sys_os = "Windows"
+            else:
+                sys_os = "Darwin"
+        except Exception:
+            sys_os = "Darwin"
+
+    is_linux_platform = str(sys_os).lower() in ("linux", "linuxadapter")
+    is_win_platform = str(sys_os).lower() in ("windows", "win32")
+
+    field_sources = wifi.get("_field_sources") or {}
+
+    # Sorgenti predefinite per piattaforma
+    if is_linux_platform:
+        def_os_wifi = "os:iw"
+        def_sec_wifi = "os:nmcli"
+    elif is_win_platform:
+        def_os_wifi = "os:netsh"
+        def_sec_wifi = "os:netsh"
+    else:
+        def_os_wifi = "os:corewlan"
+        def_sec_wifi = "os:corewlan"
+
     # --- Wi-Fi (status "unavailable" se Wi-Fi non connesso o inattivo) ---
     wifi_connected = bool(wifi.get("connected"))
 
     v = wifi.get("ssid") if wifi_connected else None
-    prov["lan.wifi.ssid"] = {"source": "os:corewlan", "status": "parsed" if v else "unavailable"}
+    prov["lan.wifi.ssid"] = {"source": field_sources.get("ssid", def_os_wifi), "status": "parsed" if v else "unavailable"}
 
     v = wifi.get("bssid") if wifi_connected else None
-    prov["lan.wifi.bssid"] = {"source": "os:corewlan", "status": "parsed" if v else "unavailable"}
+    prov["lan.wifi.bssid"] = {"source": field_sources.get("bssid", def_os_wifi), "status": "parsed" if v else "unavailable"}
 
     v = wifi.get("rssi_dbm") if wifi_connected else None
-    prov["lan.wifi.rssi_dbm"] = {"source": "os:corewlan", "status": "measured" if v is not None else "unavailable"}
+    prov["lan.wifi.rssi_dbm"] = {"source": field_sources.get("rssi_dbm", def_os_wifi), "status": "measured" if v is not None else "unavailable"}
 
     v = wifi.get("noise_dbm") if wifi_connected else None
-    prov["lan.wifi.noise_dbm"] = {"source": "os:corewlan", "status": "measured" if v is not None else "unavailable"}
+    prov["lan.wifi.noise_dbm"] = {"source": field_sources.get("noise_dbm", def_os_wifi), "status": "measured" if v is not None else "unavailable"}
 
     v = wifi.get("snr_db") if wifi_connected else None
-    prov["lan.wifi.snr_db"] = {"source": "inferred:rf_delta", "status": "inferred" if v is not None else "unavailable"}
+    prov["lan.wifi.snr_db"] = {"source": field_sources.get("snr_db", "inferred:rf_delta"), "status": "inferred" if v is not None else "unavailable"}
+
+    v = wifi.get("signal_quality_pct") if wifi_connected else None
+    prov["lan.wifi.signal_quality_pct"] = {"source": field_sources.get("signal_quality_pct", "inferred:rssi"), "status": "inferred" if v is not None else "unavailable"}
 
     v = wifi.get("channel") if wifi_connected else None
-    prov["lan.wifi.channel"] = {"source": "os:corewlan", "status": "parsed" if v else "unavailable"}
+    prov["lan.wifi.channel"] = {"source": field_sources.get("channel", def_os_wifi), "status": "parsed" if v else "unavailable"}
 
     v = wifi.get("frequency_ghz") if wifi_connected else None
-    prov["lan.wifi.frequency_ghz"] = {"source": "os:corewlan", "status": "parsed" if v else "unavailable"}
+    prov["lan.wifi.frequency_ghz"] = {"source": field_sources.get("frequency_ghz", def_os_wifi), "status": "parsed" if v else "unavailable"}
 
     v = wifi.get("wifi_generation") if wifi_connected else None
-    prov["lan.wifi.wifi_generation"] = {"source": "inferred:phy_channel", "status": "inferred" if v else "unavailable"}
+    prov["lan.wifi.wifi_generation"] = {"source": field_sources.get("wifi_generation", "inferred:phy_channel"), "status": "inferred" if v else "unavailable"}
+
+    v = wifi.get("security") if wifi_connected else None
+    prov["lan.wifi.security"] = {"source": field_sources.get("security", def_sec_wifi), "status": "parsed" if v else "unavailable"}
 
     # --- DHCP & DNS ---
     v = dhcp.get("server_ip")

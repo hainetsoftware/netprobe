@@ -148,6 +148,50 @@ class TestFieldProvenance(unittest.TestCase):
             self.assertIn("source", entry)
             self.assertIn(entry["status"], ["measured", "parsed", "inferred", "unavailable"])
 
+    def test_build_field_provenance_linux_wifi(self):
+        """Verifica che su piattaforma Linux le sorgenti Wi-Fi siano os:iw/nmcli e non os:corewlan."""
+        report = {
+            "system": {"os": "Linux"},
+            "lan": {
+                "wifi": {
+                    "connected": True,
+                    "ssid": "MyWiFi",
+                    "bssid": "aa:bb:cc:dd:ee:ff",
+                    "rssi_dbm": -50,
+                    "noise_dbm": None,
+                    "snr_db": None,
+                    "signal_quality_pct": 100,
+                    "channel": 36,
+                    "frequency_ghz": "5 GHz",
+                    "wifi_generation": "Wi-Fi 6 (802.11ax)",
+                    "security": "WPA3",
+                    "_field_sources": {
+                        "ssid": "os:iw",
+                        "bssid": "os:iw",
+                        "rssi_dbm": "os:iw",
+                        "security": "os:nmcli",
+                        "signal_quality_pct": "inferred:rssi",
+                        "wifi_generation": "inferred:phy_channel"
+                    }
+                }
+            }
+        }
+        prov = build_field_provenance(report)
+        wifi_prov = {k: v for k, v in prov.items() if ".wifi." in k}
+
+        # Nessuna sorgente deve usare corewlan su Linux
+        for k, entry in wifi_prov.items():
+            self.assertNotIn("corewlan", entry["source"], f"Su Linux {k} non deve avere corewlan: {entry}")
+
+        self.assertEqual(wifi_prov["lan.wifi.ssid"]["source"], "os:iw")
+        self.assertEqual(wifi_prov["lan.wifi.security"]["source"], "os:nmcli")
+        self.assertEqual(wifi_prov["lan.wifi.rssi_dbm"]["source"], "os:iw")
+        self.assertEqual(wifi_prov["lan.wifi.rssi_dbm"]["status"], "measured")
+
+        # Noise assente deve risultare unavailable, non measured
+        self.assertEqual(wifi_prov["lan.wifi.noise_dbm"]["status"], "unavailable")
+        self.assertEqual(wifi_prov["lan.wifi.snr_db"]["status"], "unavailable")
+
 
 class TestAuditBasicsTable(unittest.TestCase):
     """Verifica la renderizzazione corretta della tabella di audit."""

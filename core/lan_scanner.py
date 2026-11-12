@@ -62,6 +62,13 @@ class LanScanner:
     def _get_hardware_ports(self) -> Dict[str, str]:
         """Mappa su macOS e Linux il device name (en0, eth0) alla porta hardware reale."""
         ports = {}
+        if hasattr(self, "adapter") and hasattr(self.adapter, "get_hardware_ports"):
+            try:
+                ad_ports = self.adapter.get_hardware_ports()
+                if ad_ports:
+                    return ad_ports
+            except Exception:
+                pass
         if is_macos():
             code, out, _ = run_cmd(["networksetup", "-listallhardwareports"], timeout=2.0)
             if code == 0:
@@ -112,13 +119,25 @@ class LanScanner:
             except Exception:
                 pass
 
-        wifi_dev = getattr(self.adapter, "get_wifi_device_name", lambda: None)() or "en0"
+        wifi_dev = getattr(self.adapter, "get_wifi_device_name", lambda: None)()
+        if not wifi_dev:
+            if is_macos():
+                wifi_dev = "en0"
+            elif is_windows():
+                wifi_dev = "Wi-Fi"
+            elif is_linux():
+                wifi_dev = "wlan0"
+
         active_type = primary_iface.get("type") if primary_iface else self._guess_interface_type(active_iface or "")
+
+        # Se l'interfaccia primaria attiva è Wi-Fi, il target Wi-Fi coincide con active_iface
+        if (active_type == "Wi-Fi" or (hasattr(self, "hardware_ports") and self.hardware_ports.get(active_iface) == "Wireless")) and active_iface:
+            wifi_dev = active_iface
 
         # Collect Wi-Fi data only from the Wi-Fi device
         wifi_info = self.get_wifi_details(wifi_dev, iface_type="Wi-Fi" if active_iface == wifi_dev else None)
 
-        if active_iface == wifi_dev and (wifi_info.get("connected") or wifi_info.get("rssi_dbm") is not None or wifi_info.get("ssid")):
+        if (active_iface == wifi_dev or active_type == "Wi-Fi") and (wifi_info.get("connected") or wifi_info.get("rssi_dbm") is not None or wifi_info.get("ssid")):
             active_type = "Wi-Fi"
             if primary_iface:
                 primary_iface["type"] = "Wi-Fi"
@@ -134,7 +153,7 @@ class LanScanner:
             wifi_info["connected"] = False
             if primary_iface and (primary_iface.get("type") == "Wi-Fi" or active_type == "Wi-Fi"):
                 active_type = self._guess_interface_type(active_iface or "")
-                if active_type == "Wi-Fi":
+                if active_type == "Wi-Fi" and not (hasattr(self, "hardware_ports") and self.hardware_ports.get(active_iface) == "Wireless"):
                     active_type = "Ethernet"
                 primary_iface["type"] = active_type
                 primary_iface["interface_type"] = active_type
@@ -596,14 +615,21 @@ class LanScanner:
 
     def get_wifi_details(self, iface_name: Optional[str] = None, iface_type: Optional[str] = None) -> Dict[str, Any]:
         """Raccoglie metriche radio fisiche Wi-Fi (SSID, BSSID, RSSI, Noise, SNR, MCS, Canale, Banda, Standard)."""
-        if is_windows() and hasattr(self, "adapter") and hasattr(self.adapter, "get_wifi_details"):
+        if (is_windows() or is_linux()) and hasattr(self, "adapter") and hasattr(self.adapter, "get_wifi_details"):
             try:
                 ad_wifi = self.adapter.get_wifi_details(iface_name=iface_name, iface_type=iface_type)
-                if ad_wifi:
+                if ad_wifi and ad_wifi.get("supported"):
                     return ad_wifi
             except Exception:
                 pass
-        wifi_dev = getattr(self.adapter, "get_wifi_device_name", lambda: None)() or "en0"
+        wifi_dev = getattr(self.adapter, "get_wifi_device_name", lambda: None)()
+        if not wifi_dev:
+            if is_macos():
+                wifi_dev = "en0"
+            elif is_windows():
+                wifi_dev = "Wi-Fi"
+            elif is_linux():
+                wifi_dev = "wlan0"
         wifi_data = {
             "supported": True if wifi_dev else False,
             "connected": False,
@@ -730,28 +756,43 @@ class LanScanner:
                                     wifi_data["bssid_vendor"] = lookup_vendor(wifi_data["bssid"])
 
         elif is_linux():
-            # Prova nmcli dev wifi
-            code, out, _ = run_cmd(["nmcli", "-t", "-f", "active,ssid,bssid,chan,freq,signal,bars,security", "dev", "wifi"])
+            # Prova nmcli dev wifi con parsing robusto di colons e backslash
+            code, out, _ = run_cmd(["nmcli", "-t", "-m", "tabular", "-f", "active,ssid,bssid,mode,chan,freq,rate,signal,security,device", "dev", "wifi"], timeout=2.0)
             if code == 0 and out:
                 wifi_data["supported"] = True
                 for line in out.splitlines():
-                    if line.startswith("yes:"):
-                        parts = line.split(":")
-                        if len(parts) >= 8:
-                            wifi_data["connected"] = True
-                            wifi_data["ssid"] = parts[1]
-                            wifi_data["bssid"] = parts[2].lower()
-                            wifi_data["bssid_vendor"] = lookup_vendor(wifi_data["bssid"])
-                            wifi_data["channel"] = parts[3]
-                            wifi_data["frequency_ghz"] = parts[4]
+                    parts = [p.replace(r"\:", ":") for p in re.split(r"(?<!\\):", line)]
+                    if parts and parts[0].strip().lower() == "yes":
+                        wifi_data["connected"] = True
+                        if len(parts) > 1 and parts[1].strip():
+                            wifi_data["ssid"] = parts[1].strip()
+                        if len(parts) > 2 and parts[2].strip():
+                            b_raw = parts[2].strip().lower()
+                            wifi_data["bssid"] = b_raw
+                            wifi_data["bssid_vendor"] = lookup_vendor(b_raw)
+                        if len(parts) > 4 and parts[4].strip():
                             try:
-                                wifi_data["signal_quality_pct"] = int(parts[5])
-                                # Stima RSSI da percentuale: RSSI = (signal/2) - 100
-                                wifi_data["rssi_dbm"] = int((int(parts[5]) / 2) - 100)
+                                wifi_data["channel"] = int(parts[4].strip())
+                            except ValueError:
+                                wifi_data["channel"] = parts[4].strip()
+                        if len(parts) > 5 and parts[5].strip():
+                            wifi_data["frequency_ghz"] = parts[5].strip()
+                        if len(parts) > 6 and parts[6].strip():
+                            m_r = re.search(r"([0-9\.]+)", parts[6])
+                            if m_r:
+                                try:
+                                    wifi_data["tx_rate_mbps"] = float(m_r.group(1))
+                                except ValueError:
+                                    pass
+                        if len(parts) > 7 and parts[7].strip():
+                            try:
+                                wifi_data["signal_quality_pct"] = int(parts[7].strip())
+                                wifi_data["rssi_dbm"] = int((int(parts[7].strip()) / 2) - 100)
                             except ValueError:
                                 pass
-                            wifi_data["security"] = parts[7]
-                            break
+                        if len(parts) > 8 and parts[8].strip():
+                            wifi_data["security"] = parts[8].strip()
+                        break
             # Fallback iwconfig
             if not wifi_data["connected"]:
                 code, out, _ = run_cmd(["iwconfig"])
@@ -1721,7 +1762,7 @@ class LanScanner:
         # 1. Mappatura autoritativa da sistema operativo
         if hasattr(self, "hardware_ports") and name in self.hardware_ports:
             hp = self.hardware_ports[name].lower()
-            if "wi-fi" in hp or "wifi" in hp or "airport" in hp:
+            if "wi-fi" in hp or "wifi" in hp or "wireless" in hp or "airport" in hp:
                 return "Wi-Fi"
             elif "ethernet" in hp or "lan" in hp:
                 return "Ethernet"
