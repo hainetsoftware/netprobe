@@ -108,6 +108,9 @@ class LanScanner:
             gateway_info = {'interface': active_iface, 'ipv4': None, 'mac': None}
         self._primary_ip = (primary_iface or {}).get('ipv4')
         self._primary_name = active_iface
+        port_description = getattr(self, "hardware_ports", {}).get(active_iface)
+        if primary_iface and not primary_iface.get("description") and port_description:
+            primary_iface["description"] = port_description
         if gateway_info.get('ipv4'):
             try:
                 router = identify_router(gateway_info.get('ipv4'), gateway_info.get('mac'))

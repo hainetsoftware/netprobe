@@ -33,7 +33,7 @@ class TestEstimators(unittest.TestCase):
             ({'bufferbloat': {'download_delta_ms': 35.01}}, 0, True),
             ({'gateway_latency': {'iqr_ms': 8}}, 0, False),
             ({'gateway_latency': {'iqr_ms': 8.01}}, 0, True),
-            ({}, .25, False), ({}, .26, True),
+            ({}, .25, False), ({}, .26, False),
         ):
             with self.subTest(perf=perf, spikes=spikes):
                 result = self.est.estimate_physical_medium({}, {}, perf,
@@ -42,6 +42,50 @@ class TestEstimators(unittest.TestCase):
                 self.assertEqual(result['measurement_quality']['is_congested'], congested)
                 self.assertEqual(result['scores_breakdown']['FWA (Fixed Wireless Access / Eolo / Linkem)'],
                                  0 if congested else 20)
+
+    def test_vodafone_5g_hotspot_with_high_throughput_and_idle_jitter(self):
+        lan = {'interface_type': 'Wi-Fi', 'gateway': {'mac': 'f6:32:17:eb:af:01'},
+               'dhcp': {'lease_time_seconds': 3599}}
+        wan = {'asn': 'AS30722', 'reverse_dns': 'mob-31-158-46-145.net.vodafone.it'}
+        perf = {'speed': {'download_mbps': 415.48, 'upload_mbps': 93.81},
+                'primary_latency': {'iqr_ms': 42.5}, 'gateway_latency': {'iqr_ms': 1.8},
+                'bufferbloat': {'download_delta_ms': 38.59}}
+        hop = {'hop': 2, 'ip': '172.17.49.187', 'min_ms': 61.7, 'iqr_ms': 141.02}
+        legacy_hop = {'hop': 2, 'ip': hop['ip'], 'floor_ms': hop['min_ms']}
+        for first_hop in (hop, legacy_hop):
+            with self.subTest(first_hop=first_hop):
+                result = self.est.estimate_physical_medium(lan, wan, perf, {
+                    'hop2_bng': None, 'access_profile': {'first_isp_hop': first_hop, 'hops': [hop]}})
+                self.assertEqual(result['predicted_medium'], 'Mobile Cellular (4G LTE / 5G Mobile Hotspot)')
+                self.assertGreaterEqual(result['confidence_pct'], 70.0)
+                self.assertFalse(result['measurement_quality']['is_congested'])
+                self.assertEqual(result['bng_hop']['min_ms'], 61.7)
+                self.assertEqual(result['bng_hop']['iqr_ms'], 141.02)
+                self.assertIn('Fingerprint hotspot mobile rilevato (MAC gateway randomizzato + lease DHCP ~1h).',
+                              result['rationale'])
+                self.assertFalse(any(r.startswith('Throughput elevato') for r in result['rationale']))
+
+    def test_ftth_throughput_bonus_requires_a_low_latency_provider_hop(self):
+        ftth = 'FTTH (Fibra Ottica Pura GPON / XGS-PON)'
+        for down, minimum, rdns, bonus in ((300, 14.9, '', 50), (299.9, 14.9, '', 0),
+                                           (300, 15, '', 0), (900, None, '', 0),
+                                           (900, 2, 'pool.vodafone.it', 0)):
+            with self.subTest(down=down, minimum=minimum, rdns=rdns):
+                result = self.est.estimate_physical_medium({}, {'reverse_dns': rdns},
+                    {'speed': {'download_mbps': down, 'upload_mbps': 75}, 'primary_latency': {'min_ms': 1.0}},
+                    {'hop2_bng': {'min_ms': minimum, 'is_responsive': minimum is not None}})
+                self.assertEqual(sum(e['contributions'][ftth] for e in result['evidence']
+                                     if e['reason'].startswith('Throughput elevato')), bonus)
+
+    def test_hotspot_fingerprint_accepts_explicit_usb_tethering(self):
+        lan = {'interface_type': 'Ethernet', 'primary_interface': {'description': 'iPhone USB'},
+               'gateway': {'vendor': 'Locally Administered'}, 'dhcp': {'lease_time_seconds': 3600}}
+        mobile = 'Mobile Cellular (4G LTE / 5G Mobile Hotspot)'
+        result = self.est.estimate_physical_medium(lan, {}, {})
+        self.assertEqual(result['scores_breakdown'][mobile], 25)
+        lan['primary_interface']['description'] = 'USB Ethernet'
+        result = self.est.estimate_physical_medium(lan, {}, {})
+        self.assertEqual(result['scores_breakdown'][mobile], 0)
 
     def test_tim_dsl_fingerprints_and_capacity_limits(self):
         copper = 'FTTC / VDSL2 (Fibra Misto Rame)'
@@ -189,10 +233,11 @@ class TestEstimators(unittest.TestCase):
 
     def test_mobile_rdns_matches_tokens_only(self):
         for hostname in ('mob-83.net.vodafone.it', 'mob.example.net', 'r-lte.example.net',
-                         'r.hsupa.example.net', 'r-5g.example.net', 'immobile.example.net',
-                         'shelter.example.net'):
+                         'r.hsupa.example.net', 'r-5g.example.net', 'fwa.example.net',
+                         'dynamic.vodafone.it', 'pool.vodafone.it', 'pool.windtre.it',
+                         'immobile.example.net', 'shelter.example.net', 'www.windtre.it'):
             result = self.est.estimate_physical_medium({}, {'reverse_dns': hostname}, {})
-            expected = 0 if hostname.startswith(('immobile', 'shelter')) else 20
+            expected = 0 if hostname.startswith(('immobile', 'shelter', 'www')) else 55
             self.assertEqual(result['scores_breakdown']['Mobile Cellular (4G LTE / 5G Mobile Hotspot)'], expected)
 
     def test_optical_guardrails_do_not_depend_on_medium_prediction(self):

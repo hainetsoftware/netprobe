@@ -95,7 +95,8 @@ class TestNewSignals(unittest.TestCase):
         perf = {"primary_latency": {"min_ms": 2.0, "median_ms": 3.0, "jitter_ms": 0.5, "samples_count": 20},
                 "speed": {"download_mbps": 300.0, "upload_mbps": 15.0},
                 "bufferbloat": {"download_delta_ms": 85.0, "upload_delta_ms": 140.0}}
-        res = self.est.estimate_physical_medium({}, wan, perf)
+        ixp = {"hop2_bng": {"min_ms": 2.0, "is_responsive": True}}
+        res = self.est.estimate_physical_medium({}, wan, perf, ixp)
         self.assertIn("FTTH", res["predicted_medium"])
         alt_names = [a["medium"] for a in res.get("alternatives", [])]
         self.assertIn(DOCSIS, alt_names)

@@ -34,6 +34,20 @@ from core.path_latency import bound_path_rtts, min_rtt
 from core.platform_info import is_macos, is_linux, is_windows, run_cmd
 
 
+PRIMARY_TRACE_TARGETS = {"1.1.1.1", "8.8.8.8"}
+DOMESTIC_IXP_TARGETS = {"FCO": "193.201.28.1", "MXP": "217.29.66.1"}
+
+
+def _should_stop_silent_trace(target, ttl, consecutive_silent):
+    return consecutive_silent >= 4 and (ttl >= 10 or target not in PRIMARY_TRACE_TARGETS)
+
+
+def _hop_asn_suffix(asn, name):
+    if not asn:
+        return ""
+    return f" [AS{asn} {name}]" if name else f" [AS{asn}]"
+
+
 # Mappatura generale e verificabile dei PoP Anycast / Interconnection Hubs (IATA / Codici Città)
 ANYCAST_COLO_HUBS: Dict[str, Dict[str, Any]] = {
     "MXP": {
@@ -997,8 +1011,11 @@ def merge_multi_target_paths(target_paths: Dict[str, List[Dict[str, Any]]]) -> D
         }
 
     div_desc = "Rilevata divergenza topologica"
-    if any("217.29.66" in str(t.get("target_ip")) for t in targets_summary.values()):
-        div_desc = "Split tra Peering Domestico (MIX Peering LAN) e Transito Internazionale / Edge Anycast"
+    if "domestic_ixp" in targets_summary:
+        domestic_ip = targets_summary["domestic_ixp"]["target_ip"]
+        exchange = {DOMESTIC_IXP_TARGETS["MXP"]: " (MIX Peering LAN)",
+                    DOMESTIC_IXP_TARGETS["FCO"]: " (NaMeX Peering LAN)"}.get(domestic_ip, "")
+        div_desc = f"Split tra Peering Domestico{exchange} e Transito Internazionale / Edge Anycast"
 
     return {
         "common_path": common_hops,
@@ -1049,17 +1066,18 @@ def build_topological_flow(
             carrier_name = h.get("asn_name") or f"AS{hasn}"
             carrier_ip = hip
 
-    fac_name = facility.get("facility_name") if facility else "Hub di Interconnessione PNI"
-    fac_city = facility.get("city") if facility else "Milano"
-    exit_colo = colo or (facility.get("metro_code") if facility else "MXP")
+    facility = facility or {}
+    fac_name = facility.get("facility_name") or "Hub di Interconnessione PNI"
+    exit_colo = colo or facility.get("metro_code")
+    fac_city = facility.get("city") or ANYCAST_COLO_HUBS.get(exit_colo, {}).get("city")
 
     stages = [
         {"role": "Client Locale", "label": "Client Locale", "node": client_ip or "Host Locale"},
         {"role": "Accesso BRAS/DSLAM", "label": "Accesso BRAS/DSLAM", "node": f"{bng_ip or 'Primo Gateway ISP'}" + (f" ({bng_rtt}ms)" if bng_rtt else "")},
         {"role": "Core Regionale", "label": "Core Regionale", "node": f"{core_ip or 'Rete di Raccolta'} [{core_desc or 'Backbone'}]"},
         {"role": "Carrier Transit Tier-1", "label": "Carrier Transit Tier-1", "node": f"{carrier_name or 'Handoff Diretto / PNI'}" + (f" ({carrier_ip})" if carrier_ip else "")},
-        {"role": "Hub / Datacenter Campus", "label": "Hub / Datacenter Campus", "node": f"{fac_name} ({fac_city})"},
-        {"role": "Edge Anycast", "label": "Edge Anycast", "node": f"{target or 'Edge'} [{exit_colo}]"}
+        {"role": "Hub / Datacenter Campus", "label": "Hub / Datacenter Campus", "node": fac_name + (f" ({fac_city})" if fac_city else "")},
+        {"role": "Edge Anycast", "label": "Edge Anycast", "node": (target or "Edge") + (f" [{exit_colo}]" if exit_colo else "")}
     ]
 
     breadcrumb = " ──> ".join(f"[{s['role']}]" for s in stages)
@@ -1266,8 +1284,7 @@ def build_access_profile_from_hops(
             h["asn"] = hop_asn
             h["asn_name"] = hop_asn_name
 
-        as_tag = f"AS{hop_asn} {hop_asn_name}" if (hop_asn and hop_asn_name) else (f"AS{hop_asn}" if hop_asn else "")
-        as_suffix = f" [{as_tag}]" if as_tag else ""
+        as_suffix = _hop_asn_suffix(hop_asn, hop_asn_name)
 
         # Assegnazione dinamica di role (canonico) e role_note (dettagliato)
         if hop_num == 1:
@@ -1295,7 +1312,7 @@ def build_access_profile_from_hops(
                 role_note = f"LAN di Peering Pubblico IXP [{ixp_label}]"
             elif is_dest:
                 role = "Destinazione"
-                role_note = f"Destinazione Anycast Edge{as_suffix or ' [AS13335 Cloudflare]'}"
+                role_note = f"Destinazione Anycast Edge{as_suffix}"
             elif is_egress:
                 role = "Handoff PNI"
                 role_note = f"Handoff PNI / Confine AS{as_suffix}"
@@ -1342,6 +1359,9 @@ def build_access_profile_from_hops(
             first_isp_hop = {
                 "hop": hop_num,
                 "ip": primary_ip,
+                "min_ms": min_ms,
+                "median_ms": med_ms,
+                "iqr_ms": iqr_ms,
                 "floor_ms": floor_ms,
                 "floor_increment_ms": floor_inc,
                 "role": "Primo salto oltre il CPE",
@@ -1538,7 +1558,8 @@ class IXPAnalyzer:
     def probe_parallel_targets(
         self,
         targets: Optional[List[Dict[str, str]]] = None,
-        timeout_s: float = 12.0
+        timeout_s: float = 12.0,
+        verified_metro_code: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Esegue traceroute rootless paralleli verso 4 target divergenti con un tetto rigido di timeout (12.0s).
@@ -1548,7 +1569,8 @@ class IXPAnalyzer:
                 {"id": "cloudflare", "label": "Cloudflare Anycast", "ip": "1.1.1.1"},
                 {"id": "google", "label": "Google Edge Anycast", "ip": "8.8.8.8"},
                 {"id": "aws", "label": "AWS Global Edge", "ip": "13.248.118.1"},
-                {"id": "domestic_ixp", "label": "Domestic IXP Anchor (MIX / NaMeX)", "ip": "217.29.66.1"}
+                {"id": "domestic_ixp", "label": "Domestic IXP Anchor (MIX / NaMeX)",
+                 "ip": DOMESTIC_IXP_TARGETS.get(verified_metro_code, DOMESTIC_IXP_TARGETS["MXP"])}
             ]
 
         results = {}
@@ -1617,8 +1639,13 @@ class IXPAnalyzer:
                 for h in hops:
                     if metadata.get(h.get('ip')):
                         h.update(metadata[h['ip']])
+                        if h.get('role') == 'Destinazione':
+                            h['role_note'] = 'Destinazione Anycast Edge' + _hop_asn_suffix(h['asn'], h['asn_name'])
 
         merged = merge_multi_target_paths(results)
+        for t in targets:
+            if t['id'] in merged['targets']:
+                merged['targets'][t['id']]['target_ip'] = t['ip']
         merged["raw_paths"] = results
         return merged
 
@@ -1636,8 +1663,12 @@ class IXPAnalyzer:
             for _ in range(1 if cached else probes):
                 if time.monotonic() >= deadline:
                     break
-                samples.extend(self._icmp_ttl_stepping_traceroute(
-                    target, max_hops=ttl, start_hop=ttl, timeout_s=0.5, deadline=deadline))
+                sample = self._icmp_ttl_stepping_traceroute(
+                    target, max_hops=ttl, start_hop=ttl, timeout_s=0.5, deadline=deadline)
+                samples.extend(sample)
+                # Save time for deeper hops when the first probe goes unanswered.
+                if ttl >= 4 and len(samples) == 1 and samples[0].get('ip') in (None, '*'):
+                    break
             if not samples:
                 break
             responsive = [sample for sample in samples if sample.get('ip') not in (None, '*')]
@@ -1655,7 +1686,7 @@ class IXPAnalyzer:
             hops.append(hop)
             if any(s.get('ip') == target for s in responsive):
                 break
-            if secondary and consecutive_silent >= 3:
+            if _should_stop_silent_trace(target, ttl, consecutive_silent):
                 break
         # Network metadata is resolved by the caller after the probe phase.
         return build_access_profile_from_hops(hops, target=target, resolve_asn=False)
@@ -1683,24 +1714,28 @@ class IXPAnalyzer:
         # 1. Anycast Trace PoP & Multi-CDN Inspection
         if anycast_colo is None:
             anycast_colo = wan_data.get("colo") or (wan_data.get("cloudflare_trace") or {}).get("colo")
-            if not anycast_colo and (wan_data.get("asn") or wan_data.get("public_ipv4") or wan_data.get("probe_anycast")):
-                if progress_cb:
-                    progress_cb("Verifica PoP Anycast Edge CDN (Cloudflare, Fastly, AWS)...", 10)
-                if not is_test_env:
-                    multi_cdn = probe_multi_cdn_pops(timeout_s=1.5)
-                    anycast_colo = multi_cdn.get("verified_metro_code") or (multi_cdn.get("cloudflare") or {}).get("colo")
-                if not anycast_colo:
-                    cf_trace = probe_cloudflare_trace(timeout_s=1.5)
-                    anycast_colo = cf_trace.get("colo")
-                    if cf_trace and not multi_cdn:
-                        multi_cdn = {"cloudflare": cf_trace, "verified_metro_code": anycast_colo}
+        if (full_scan or not anycast_colo) and (
+                anycast_colo or wan_data.get("asn") or wan_data.get("public_ipv4") or wan_data.get("probe_anycast")):
+            if progress_cb:
+                progress_cb("Verifica PoP Anycast Edge CDN (Cloudflare, Fastly, AWS)...", 10)
+            if not is_test_env:
+                multi_cdn = probe_multi_cdn_pops(timeout_s=1.5)
+            anycast_colo = (anycast_colo or multi_cdn.get("verified_metro_code")
+                            or (multi_cdn.get("cloudflare") or {}).get("colo"))
+            if not anycast_colo:
+                cf_trace = probe_cloudflare_trace(timeout_s=1.5)
+                anycast_colo = cf_trace.get("colo")
+                if cf_trace and not multi_cdn:
+                    multi_cdn = {"cloudflare": cf_trace, "verified_metro_code": anycast_colo}
 
         # 2. Multi-target Divergent Paths in Full Scan mode
         multi_target_analysis = {}
         if full_scan and not is_test_env:
             if progress_cb:
                 progress_cb("Esecuzione traceroute multi-target paralleli (Cloudflare, Google, AWS, IXP)...", 15)
-            multi_target_analysis = self.probe_parallel_targets(timeout_s=8.0 if is_windows() else 12.0)
+            multi_target_analysis = self.probe_parallel_targets(
+                timeout_s=8.0 if is_windows() else 12.0,
+                verified_metro_code=multi_cdn.get("verified_metro_code"))
 
         # 3. Access Profile Primary Traceroute
         if progress_cb:
@@ -1907,7 +1942,8 @@ class IXPAnalyzer:
         """
         Fallback traceroute non-privilegiato (userspace e zero root) tramite loop di TTL stepping ICMP.
         Invia pacchetti ping incrementando il TTL da 1 a max_hops (max 20).
-        Si arresta al raggiungimento dell'IP target o dopo 3 hop consecutivi non responsivi oltre l'hop 3.
+        Si arresta al raggiungimento del target o dopo 4 hop consecutivi non responsivi
+        oltre l'hop 4 (dall'hop 10 per i target primari).
         """
         hops = []
         consec_silent = 0
@@ -2048,7 +2084,7 @@ class IXPAnalyzer:
                 })
                 if ttl > 4:
                     consec_silent += 1
-                    if consec_silent >= 3:
+                    if _should_stop_silent_trace(target, ttl, consec_silent):
                         break
 
         return hops
@@ -2818,23 +2854,36 @@ class IXPAnalyzer:
         colo = result.get('anycast_colo')
         primary_exit = self._resolve_exit_path(target, primary, wan, info, colo, result.get('hop2_bng'))
         exits = [primary_exit] if primary_exit else []
-        target_ips = {'cloudflare': '1.1.1.1', 'google': '8.8.8.8', 'aws': '13.248.118.1',
-                      'domestic_ixp': '217.29.66.1'}
+        target_ips = {'cloudflare': '1.1.1.1', 'google': '8.8.8.8', 'aws': '13.248.118.1'}
+        synthetic_exit = None
+        code = cdn.get('verified_metro_code')
+        wanted = ANYCAST_COLO_HUBS.get(code, {}).get('city') or cdn.get('verified_metro')
         for name, path in multi.get('raw_paths', {}).items():
-            dest = target_ips.get(name, (multi.get('targets', {}).get(name) or {}).get('target_ip') or name)
-            target_rtt = (multi.get('targets', {}).get(name) or {}).get('min_rtt_ms')
+            summary = multi.get('targets', {}).get(name) or {}
+            dest = target_ips.get(name, summary.get('target_ip') or name)
+            if name == 'domestic_ixp' and dest not in DOMESTIC_IXP_TARGETS.values():
+                # Legacy reports may store the last observed hop as target_ip.
+                dest = DOMESTIC_IXP_TARGETS['MXP']
             node = self._resolve_exit_path(dest, path, wan, info, None, result.get('hop2_bng'),
-                                           target_rtt=target_rtt)
+                                           target_rtt=summary.get('min_rtt_ms'))
             if node and not any(e['target'] == dest and e['border_ip'] == node['border_ip'] for e in exits):
                 exits.append(node)
+                if name == 'domestic_ixp':
+                    synthetic_exit = node
+        eligible = exits
+        if (cdn.get('consensus') and wanted and synthetic_exit
+                and self._city_key(synthetic_exit['city']) != self._city_key(wanted)):
+            eligible = [e for e in exits if e is not synthetic_exit]
+            if synthetic_exit['city']:
+                result['analysis_notes'].append(
+                    f"La sonda IXP domestica osserva {synthetic_exit['city']}; il consenso CDN indica {wanted}.")
         # CDN consensus selects an observed border; it cannot relocate any border.
-        wanted = ANYCAST_COLO_HUBS.get(cdn.get('verified_metro_code'), {}).get('city')
-        matching = [e for e in exits if e is not primary_exit and wanted
+        matching = [e for e in eligible if e is not synthetic_exit and wanted
                     and self._city_key(e['city']) == self._city_key(wanted)]
         # Prefer the observed route with the tightest downstream RTT bound.
         selected = min(matching, key=lambda e: e['effective_rtt_ms'] if e['effective_rtt_ms'] is not None else float('inf')) if matching else primary_exit
-        if primary_exit is None and exits:
-            selected = min(exits, key=lambda e: (-e['confidence'],
+        if selected is None and eligible:
+            selected = min(eligible, key=lambda e: (e is synthetic_exit, -e['confidence'],
                 e['effective_rtt_ms'] if e['effective_rtt_ms'] is not None else float('inf')))
         metro = result['metro_egress']
         if selected:
@@ -2886,8 +2935,11 @@ class IXPAnalyzer:
             result['coordinates'] = None
             result['ixp_city'] = None
             result['ixp_facility'] = None
+            if cdn.get('consensus') and wanted:
+                result['ixp_city'] = wanted
+                metro.update(metro_city=wanted, metro_code=code, verified_via='Consenso CDN')
         documented = [{k: v for k, v in e.items() if not k.startswith('_')} for e in exits]
-        cities = {self._city_key(e['city']) for e in exits if e['city']}
+        cities = {self._city_key(e['city']) for e in eligible if e['city']}
         if wanted:
             cities.add(self._city_key(wanted))
         metro.update(routing_topology='MULTI_EXIT_SPLIT' if len(cities) > 1 else 'SINGLE_EXIT', exit_paths=documented)

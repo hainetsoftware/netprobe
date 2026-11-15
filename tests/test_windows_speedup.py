@@ -151,8 +151,30 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(calls['primary', 2], 3)
         self.assertEqual(calls['secondary', 2], 1)
         self.assertEqual(calls['secondary', 3], 3)
-        self.assertEqual(secondary['hops'][-1]['hop'], 7)
-        self.assertEqual(calls['secondary', 8], 0)
+        self.assertEqual(secondary['hops'][-1]['hop'], 8)
+        self.assertEqual(calls['secondary', 9], 0)
+
+    def test_cached_traces_reach_the_backbone_after_silent_hops(self):
+        def probe(target, max_hops, **kwargs):
+            ip = {1: '192.168.1.1', 2: '172.17.49.187', 8: '83.224.40.226'}.get(max_hops, '*')
+            return [{'hop': max_hops, 'ip': ip, 'rtts': [] if ip == '*' else [1.0]}]
+
+        with patch.object(self.analyzer, '_icmp_ttl_stepping_traceroute', side_effect=probe), \
+                patch.dict('os.environ', {'NETPROBE_SPEED_HOST': ''}):
+            for target in ('1.1.1.1', '8.8.8.8', '13.248.118.1'):
+                with self.subTest(target=target):
+                    profile = self.analyzer._measure_cached_profile(
+                        target, 12, 3, set(), True, time.monotonic() + 10)
+                    self.assertEqual(profile['hops'][7]['ip'], '83.224.40.226')
+
+    def test_icmp_fallback_waits_for_hop_ten_on_primary_targets(self):
+        with patch('core.ixp_analyzer.is_windows', return_value=True), \
+                patch('core.ixp_analyzer.is_macos', return_value=False), \
+                patch('core.ixp_analyzer.run_cmd', return_value=(0, 'Request timed out.', '')):
+            for target, last_hop in (('1.1.1.1', 10), ('8.8.8.8', 10), ('13.248.118.1', 8)):
+                with self.subTest(target=target):
+                    hops = self.analyzer._icmp_ttl_stepping_traceroute(target)
+                    self.assertEqual(hops[-1]['hop'], last_hop)
 
     def test_expired_deadline_sends_no_probes(self):
         with patch.object(self.analyzer, '_icmp_ttl_stepping_traceroute') as probe:

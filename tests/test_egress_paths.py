@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from core.ixp_analyzer import IXPAnalyzer, merge_multi_target_paths, parse_rdns_metro_and_role
+from core.ixp_analyzer import (IXPAnalyzer, build_access_profile_from_hops,
+                              merge_multi_target_paths, parse_rdns_metro_and_role)
 from core.estimators import NetworkEstimator
 from core.path_latency import bound_path_rtts
 
@@ -131,6 +132,38 @@ class EgressPathTests(unittest.TestCase):
         secondary = next(e for e in result['egress_paths'] if e['target'] == '8.8.8.8')
         self.assertEqual(secondary['effective_rtt_ms'], 6.2)
 
+    def test_rome_cdn_consensus_keeps_milan_anchor_as_telemetry(self):
+        primary = [hop(1, '10.172.9.33', 2), hop(2, '172.17.49.187', 61.7), hop(6, '*', None)]
+        mix = primary[:2] + [hop(8, '217.29.67.27', 55, 'vodafone.mix-it.net', 30722),
+                             hop(9, '217.29.66.1', 58)]
+        result = self.analyzer.reclassify_offline({'asn': 30722}, primary,
+            anycast_colo='FCO', peeringdb_info={}, multi_target_analysis={'raw_paths': {'domestic_ixp': mix}},
+            multi_cdn_inspection={'verified_metro_code': 'FCO', 'verified_metro': 'Roma', 'consensus': True})
+        metro = result['metro_egress']
+        self.assertEqual((metro['metro_city'], metro['metro_code']), ('Roma', 'FCO'))
+        self.assertEqual(result['ixp_city'], 'Roma')
+        self.assertEqual(result['detected_ixp'], 'IXP non identificato')
+        self.assertIsNone(metro['exit_router_ip'])
+        self.assertEqual(metro['exit_paths'][0]['border_ip'], '217.29.67.27')
+        self.assertEqual(metro['exit_paths'][0]['ixp_match_method'], 'CIDR_EXACT')
+
+    def test_destination_role_note_uses_available_asn_metadata(self):
+        for asn, name, suffix in ((15169, 'Google LLC', ' [AS15169 Google LLC]'),
+                                  (15169, None, ' [AS15169]'), (None, None, '')):
+            with self.subTest(asn=asn, name=name):
+                dest = dict(hop(2, '8.8.8.8', 7, asn=asn), asn_name=name)
+                profile = build_access_profile_from_hops([hop(1, '192.168.1.1', 1), dest],
+                                                         target='8.8.8.8', resolve_asn=False)
+                self.assertEqual(profile['hops'][-1]['role_note'], 'Destinazione Anycast Edge' + suffix)
+
+    def test_domestic_anchor_follows_verified_metro(self):
+        for code, address in (('FCO', '193.201.28.1'), ('MXP', '217.29.66.1')):
+            with self.subTest(code=code), patch.object(self.analyzer, '_measure_cached_profile',
+                    return_value={'hops': [hop(1, '192.168.1.1', 1)]}) as measure:
+                result = self.analyzer.probe_parallel_targets(verified_metro_code=code)
+                self.assertIn(address, [call.args[0] for call in measure.call_args_list])
+                self.assertEqual(result['targets']['domestic_ixp']['target_ip'], address)
+
     def test_optical_clamps_copp_and_prioritizes_verified_bng(self):
         result = self.replay(multi=False)
         perf = {'primary_latency': {'min_ms': 6.4}, 'gateway_latency': {'min_ms': .54}}
@@ -252,12 +285,13 @@ class EgressPathTests(unittest.TestCase):
         cdn = {'verified_metro_code': 'MXP', 'consensus': True}
         with patch.dict(os.environ, {}, clear=True), \
              patch('core.ixp_analyzer.probe_multi_cdn_pops', return_value=cdn), \
-             patch.object(self.analyzer, 'probe_parallel_targets', return_value=multi), \
+             patch.object(self.analyzer, 'probe_parallel_targets', return_value=multi) as probe_targets, \
              patch.object(self.analyzer, '_probe_hop2_bng', return_value=(self.bng['ip'], self.bng)), \
              patch.object(self.analyzer, 'probe_path_mtu', return_value=1500), \
              patch.object(self.analyzer, 'get_peeringdb_for_asn', return_value=self.presence), \
              patch('core.ixp_analyzer.lookup_ip_rdns', return_value=None):
-            result = self.analyzer.analyze_ixp_and_bng(self.wan)
+            result = self.analyzer.analyze_ixp_and_bng(self.wan, anycast_colo='FCO')
+        self.assertEqual(probe_targets.call_args.kwargs['verified_metro_code'], 'MXP')
         self.assertEqual(result['metro_egress']['routing_topology'], 'MULTI_EXIT_SPLIT')
         self.assertEqual(result['matched_hop_ip'], '185.191.180.157')
         self.assertEqual(result['metro_egress']['exit_paths'][0]['city'], 'Roma')

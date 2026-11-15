@@ -105,12 +105,15 @@ class TestFixesV2(unittest.TestCase):
 
     # 4. Replay ablation (tools/replay.py)
     def test_item4_replay_ablation_wind3(self):
-        res, _ = replay_file_with_data(self.wind3_file)
+        res, report = replay_file_with_data(self.wind3_file)
         ev = res["physical_medium"]["evidence"]
         ablated = recalculate_classification(ev, ablate_list=["172.20.10.1"])
-        # Congested timing cannot replace the removed deterministic hotspot identity.
-        self.assertTrue(res["physical_medium"]["measurement_quality"]["is_congested"])
+        self.assertFalse(res["physical_medium"]["measurement_quality"]["is_congested"])
         self.assertEqual(ablated["predicted_medium"], "Indeterminato (dati insufficienti)")
+        report["lan"]["gateway"]["ipv4"] = "192.168.1.1"
+        without_hotspot = self.est.estimate_physical_medium(
+            report["lan"], report["wan"], report["performance"], report["ixp"])
+        self.assertTrue(without_hotspot["measurement_quality"]["is_congested"])
 
     # 5. LEO dispersion rule requires marker
     def test_item5_leo_requires_marker(self):

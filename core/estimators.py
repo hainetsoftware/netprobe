@@ -12,13 +12,17 @@ import ipaddress
 import re
 import statistics
 from typing import Dict, Any, Optional, List
+from core.oui_data import is_locally_administered_mac
 from core.path_latency import bound_path_rtts, min_rtt
 
 
 from core.performance import compute_traffic_accounting
 
 
-MOBILE_RDNS = re.compile(r"(?:^|[-._])(mob|mobile|lte|umts|hsupa|gprs|3g|4g|5g)(?:[-._]|$)", re.I)
+MOBILE_RDNS = re.compile(
+    r"(?:^|[-._])(?:mob|mobile|lte|umts|hsupa|gprs|3g|4g|5g|fwa|"
+    r"(?:pool|dynamic)\.vodafone|pool[-.]windtre|windtre[-.]pool)(?:[-._]|$)", re.I
+)
 
 
 def _access_metrics(perf, bng):
@@ -31,6 +35,20 @@ def _access_metrics(perf, bng):
     if spread is None and minimum is not None and latency.get('median_ms') is not None:
         spread = max(0.0, latency['median_ms'] - minimum)
     return delta, spread, latency.get('iqr_ms')
+
+
+def _first_isp_hop(ixp_data):
+    profile = ixp_data.get("access_profile") or {}
+    first = profile.get("first_isp_hop") or {}
+    if not first:
+        return {}
+    # Older reports keep the samples and IQR only in the detailed hop list.
+    detail = next((h for h in profile.get("hops") or []
+                   if h.get("hop") == first.get("hop") and h.get("ip") == first.get("ip")), {})
+    hop = {**detail, **first}
+    if hop.get("min_ms") is None:
+        hop["min_ms"] = hop.get("floor_ms")
+    return hop
 
 
 class IncoherentGeoReason(str):
@@ -127,6 +145,10 @@ class NetworkEstimator:
 
         # Dati Hop 2 BNG (primo salto di centrale operatore)
         hop2 = (ixp_data or {}).get("hop2_bng") or {}
+        first_isp = _first_isp_hop(ixp_data or {}) if not hop2 else {}
+        radio_access_hop = (first_isp.get("min_ms") or 0.0) > 25.0 or (first_isp.get("iqr_ms") or 0.0) > 20.0
+        if radio_access_hop:
+            hop2 = dict(first_isp, is_responsive=True)
         hop2_ip = hop2.get("ip")
         hop2_min = hop2.get("min_ms")
         hop2_median = hop2.get("median_ms")
@@ -156,6 +178,16 @@ class NetworkEstimator:
         # MTU interfaccia primaria
         p_iface = lan_data.get("primary_interface") or {}
         mtu = p_iface.get("mtu")
+        interface_type = (lan_data.get("interface_type") or p_iface.get("type") or "").lower()
+        wifi = interface_type in ("wi-fi", "wifi", "wireless")
+        interface_description = (p_iface.get("description") or "").lower()
+        usb_tether = any(marker in interface_type or marker in interface_description
+                         for marker in ("usb tether", "iphone usb", "apple mobile device ethernet", "rndis"))
+        randomized_gateway = ("locally administered" in (gw_info.get("vendor") or "").lower()
+                              or is_locally_administered_mac(gw_info.get("mac")))
+        lease = (lan_data.get("dhcp") or {}).get("lease_time_seconds")
+        hotspot_fingerprint = (wifi or usb_tether) and randomized_gateway and lease is not None and 3000 <= lease <= 3700
+        known_hotspot = gw_ip in ("172.20.10.1", "192.168.43.1", "192.168.225.1", "192.168.42.1")
 
         # NAT & CGNAT
         nat_info = wan_data.get("nat", {})
@@ -167,6 +199,8 @@ class NetworkEstimator:
         asn_match = re.search(r"\b(?:AS)?(\d+)\b", str(wan_data.get("asn") or ""), re.I)
         asn_num = int(asn_match[1]) if asn_match else None
         rdns = (wan_data.get("reverse_dns") or "").lower()
+        mobile_rdns = bool(MOBILE_RDNS.search(rdns))
+        strong_mobile = mobile_rdns or known_hotspot or hotspot_fingerprint or radio_access_hop
 
         scores = {
             "FTTH (Fibra Ottica Pura GPON / XGS-PON)": 0.0,
@@ -184,10 +218,11 @@ class NetworkEstimator:
         tim_dsl_anchor = asn_num == 3269 and dsl_hardware and up_mbps is not None and up_mbps <= 35.0
         bb = perf_data.get("bufferbloat") or {}
         gw_lat = perf_data.get("gateway_latency") or {}
-        is_congested = (
+        gw_iqr = gw_lat.get("iqr_ms")
+        idle_radio_jitter = (prim_lat.get("iqr_ms") or 0.0) > 10.0 and gw_iqr is not None and gw_iqr < 6.0
+        is_congested = not strong_mobile and (
             (bb.get("download_delta_ms") or 0.0) > 35.0
-            or (gw_lat.get("iqr_ms") or 0.0) > 8.0
-            or (hop2.get("spike_fraction") or 0.0) > 0.25
+            or (gw_iqr or 0.0) > 8.0
         )
 
         def add_ev(reason_str: str, contribs: Dict[str, float]):
@@ -199,6 +234,12 @@ class NetworkEstimator:
 
         if is_congested:
             add_ev("Dispersione di latenza elevata rilevata ma attribuita a congestione/bufferbloat; euristiche radio disattivate.", {})
+        elif idle_radio_jitter:
+            c = {"Mobile Cellular (4G LTE / 5G Mobile Hotspot)": 25.0,
+                 "FWA (Fixed Wireless Access / Eolo / Linkem)": 25.0}
+            for medium, points in c.items():
+                scores[medium] += points
+            add_ev("Dispersione WAN a riposo con latenza stabile sul gateway locale: compatibile con accesso radio.", c)
 
         # =====================================================================
         # 1. VINCOLI FISICI E BARRIERE DETERMINISTICHE
@@ -254,12 +295,16 @@ class NetworkEstimator:
                 "Gateway 172.20.10.1 rilevato: firma univoca e deterministica di Apple iOS Personal Hotspot (Tethering Mobile 4G/5G).",
                 {"Mobile Cellular (4G LTE / 5G Mobile Hotspot)": 90.0}
             )
-        elif gw_ip in ("192.168.43.1", "192.168.225.1", "192.168.42.1"):
+        elif known_hotspot:
             scores["Mobile Cellular (4G LTE / 5G Mobile Hotspot)"] += 90.0
             add_ev(
                 f"Gateway {gw_ip} rilevato: firma univoca di Hotspot Mobile Android (4G/5G).",
                 {"Mobile Cellular (4G LTE / 5G Mobile Hotspot)": 90.0}
             )
+        if hotspot_fingerprint:
+            scores["Mobile Cellular (4G LTE / 5G Mobile Hotspot)"] += 25.0
+            add_ev("Fingerprint hotspot mobile rilevato (MAC gateway randomizzato + lease DHCP ~1h).",
+                   {"Mobile Cellular (4G LTE / 5G Mobile Hotspot)": 25.0})
 
         # =====================================================================
         # 3. ANALISI HOP 2 (BNG / FIRST PROVIDER HOP) BURST METRICS
@@ -298,11 +343,14 @@ class NetworkEstimator:
                                and int(gw_ip.rsplit('.', 1)[-1]) not in (1, 254))
         except ValueError:
             dynamic_gateway = False
-        wifi = str(p_iface.get('type') or '').lower() in ('wi-fi', 'wifi', 'wireless')
-        randomized_gateway = gw_info.get('vendor') == 'Indirizzo MAC privato/randomizzato (Locally Administered)'
-        if radio_signature and (dynamic_gateway or (wifi and randomized_gateway)):
+        tethering_with_radio = radio_signature and (dynamic_gateway or (wifi and randomized_gateway))
+        if tethering_with_radio:
             scores["Mobile Cellular (4G LTE / 5G Mobile Hotspot)"] += 25.0
             add_ev("Gateway compatibile con tethering mobile e latenza di accesso radio.",
+                   {"Mobile Cellular (4G LTE / 5G Mobile Hotspot)": 25.0})
+        if radio_access_hop:
+            scores["Mobile Cellular (4G LTE / 5G Mobile Hotspot)"] += 25.0
+            add_ev("Ritardo o dispersione elevati sul primo salto operatore: compatibili con backhaul cellulare.",
                    {"Mobile Cellular (4G LTE / 5G Mobile Hotspot)": 25.0})
 
         # Evidenza neutra (0 pt) per picchi isolati da traffico concorrente
@@ -463,17 +511,18 @@ class NetworkEstimator:
 
         # Prior da rDNS dell'IP pubblico (token tipici di naming ISP)
         if rdns:
-            if any(t in rdns for t in ("ftth", "fibra", "gpon")):
+            if mobile_rdns:
+                c = {"Mobile Cellular (4G LTE / 5G Mobile Hotspot)": 55.0,
+                     "FTTH (Fibra Ottica Pura GPON / XGS-PON)": -35.0,
+                     "FTTC / VDSL2 (Fibra Misto Rame)": -35.0}
+                for medium, points in c.items():
+                    scores[medium] += points
+                add_ev("rDNS pubblico con token di rete mobile.", c)
+            elif any(t in rdns for t in ("ftth", "fibra", "gpon")):
                 scores["FTTH (Fibra Ottica Pura GPON / XGS-PON)"] += 15.0
                 add_ev(
                     "rDNS pubblico con token di accesso in fibra (FTTH/GPON).",
                     {"FTTH (Fibra Ottica Pura GPON / XGS-PON)": 15.0}
-                )
-            elif MOBILE_RDNS.search(rdns):
-                scores["Mobile Cellular (4G LTE / 5G Mobile Hotspot)"] += 20.0
-                add_ev(
-                    "rDNS pubblico con token di rete mobile.",
-                    {"Mobile Cellular (4G LTE / 5G Mobile Hotspot)": 20.0}
                 )
             elif "dsl" in rdns:
                 c = {}
@@ -663,18 +712,17 @@ class NetworkEstimator:
                     {K_FTTC: sc_fttc, K_FWA: sc_fwa}
                 )
 
-        # Throughput elevato (download e upload sono due metriche distinte, ciascuna capped a max 25 pt)
-        if down_mbps is not None and down_mbps > 200.0:
-            sc_down = round(25.0 * tp_scale, 1)
-            scores["FTTH (Fibra Ottica Pura GPON / XGS-PON)"] += sc_down
-            c = {"FTTH (Fibra Ottica Pura GPON / XGS-PON)": sc_down}
-            if up_mbps is not None and up_mbps > 50.0:
-                sc_up = round(25.0 * tp_scale, 1)
-                scores["FTTH (Fibra Ottica Pura GPON / XGS-PON)"] += sc_up
-                c["FTTH (Fibra Ottica Pura GPON / XGS-PON)"] = round(sc_down + sc_up, 1)
+        # La banda elevata è compatibile anche con il 5G.
+        first_isp_min = hop2_min if hop2_min is not None else first_isp.get("min_ms")
+        if (down_mbps is not None and down_mbps >= 300.0
+                and first_isp_min is not None and first_isp_min < 15.0
+                and not (strong_mobile or tethering_with_radio or (idle_radio_jitter and not is_congested))):
+            throughput_bonus = 50.0 if up_mbps is not None and up_mbps > 50.0 else 25.0
+            throughput_bonus = round(throughput_bonus * tp_scale, 1)
+            scores[K_FTTH] += throughput_bonus
             add_ev(
-                f"Throughput elevato ({down_mbps:.0f} Mbps DL): indicativo di banda ultralarga FTTH.",
-                c
+                f"Throughput elevato ({down_mbps:.0f} Mbps DL) con primo salto operatore a {first_isp_min:.1f} ms: compatibile con FTTH.",
+                {K_FTTH: throughput_bonus}
             )
 
         # Normalizzazione punteggi

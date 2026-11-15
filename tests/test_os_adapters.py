@@ -148,7 +148,8 @@ class TestOSAdapters(unittest.TestCase):
                 return (0, mock_nmcli, "")
             return (1, "", "")
 
-        with patch("core.adapters.linux.run_cmd", side_effect=mock_run_cmd):
+        with patch.object(adapter, "get_hardware_ports", return_value={"wlan0": "Wireless"}), \
+             patch("core.adapters.linux.run_cmd", side_effect=mock_run_cmd):
             res = adapter.get_wifi_details("wlan0")
             self.assertTrue(res["supported"])
             self.assertTrue(res["connected"])
@@ -188,7 +189,8 @@ class TestOSAdapters(unittest.TestCase):
                 return (0, mock_iw_survey, "")
             return (1, "", "")
 
-        with patch("core.adapters.linux.run_cmd", side_effect=mock_run_cmd):
+        with patch.object(adapter, "get_hardware_ports", return_value={"wlan0": "Wireless"}), \
+             patch("core.adapters.linux.run_cmd", side_effect=mock_run_cmd):
             res = adapter.get_wifi_details("wlan0")
             self.assertEqual(res["rssi_dbm"], -45)
             self.assertEqual(res["noise_dbm"], -89.0)
@@ -217,7 +219,8 @@ class TestOSAdapters(unittest.TestCase):
                 return (0, mock_iw_link, "")
             return (1, "", "")
 
-        with patch("core.adapters.linux.run_cmd", side_effect=mock_run_cmd), \
+        with patch.object(adapter, "get_hardware_ports", return_value={"wlan0": "Wireless"}), \
+             patch("core.adapters.linux.run_cmd", side_effect=mock_run_cmd), \
              patch("builtins.open", mock_open(read_data=mock_proc_content)), \
              patch("os.path.exists", return_value=True):
             res = adapter.get_wifi_details("wlan0")
@@ -247,7 +250,8 @@ class TestOSAdapters(unittest.TestCase):
                 return (0, mock_nmcli, "")
             return (1, "", "")
 
-        with patch("core.adapters.linux.run_cmd", side_effect=mock_run_cmd):
+        with patch.object(adapter, "get_hardware_ports", return_value={"wlan0": "Wireless"}), \
+             patch("core.adapters.linux.run_cmd", side_effect=mock_run_cmd):
             res = adapter.get_wifi_details("wlan0")
             # iw RSSI (-45) è autoritativo: signal_quality_pct = clamp(round(2*(-45+100)),0,100) = 100
             # Non deve essere sovrascritto dal 76 di nmcli
@@ -271,7 +275,8 @@ class TestOSAdapters(unittest.TestCase):
                 return (0, mock_nmcli, "")
             return (1, "", "")
 
-        with patch("core.adapters.linux.run_cmd", side_effect=mock_run_cmd):
+        with patch.object(adapter, "get_hardware_ports", return_value={"wlan0": "Wireless"}), \
+             patch("core.adapters.linux.run_cmd", side_effect=mock_run_cmd):
             res = adapter.get_wifi_details("wlan0")
             self.assertEqual(res["signal_quality_pct"], 76)
             self.assertEqual(res["rssi_dbm"], -62)
