@@ -954,7 +954,8 @@ class PerformanceTester:
             secondary["rtt_ms"] = round(results[1][1], 2)
         return primary, secondary
 
-    def _summarize_stream(self, series, warmup: float, end_t: float) -> Dict[str, Any]:
+    def _summarize_stream(self, series, warmup: float, end_t: float,
+                          min_steady_s: float = 4.0) -> Dict[str, Any]:
         """
         series: [(t_s, cumulative_bytes)] campionati a intervalli regolari.
         Throughput sostenuto = byte trasferiti dopo il warm-up / tempo trascorso dopo il warm-up
@@ -976,7 +977,7 @@ class PerformanceTester:
             return series[-1][1]
 
         total_t = series[-1][0]
-        warm = warmup if total_t > warmup + 1.0 else 0.0
+        warm = warmup if total_t - warmup >= min_steady_s else 0.0
         span = total_t - warm
         sustained = ((series[-1][1] - bytes_at(warm)) * 8.0) / (span * 1e6) if span > 0 else 0.0
 
@@ -1125,27 +1126,24 @@ class PerformanceTester:
         threading.Thread(target=loaded_pinger, daemon=True).start()
 
         series = [(0.0, 0)]
-        last_t, last_b = 0.0, 0
-        scaled_workers = False
+        worker_limit = 8 if idle_rtt is not None and idle_rtt > 15.0 else 6
         while True:
             time.sleep(0.2)
             now = time.perf_counter() - t0
             with lock:
                 cur = counter[0]
+            last_t, last_b = series[-1]
+            rate = ((cur - last_b) * 8.0) / ((now - last_t) * 1e6) if now > last_t else 0.0
             series.append((now, cur))
             if live_cb:
-                dt = now - last_t
-                live_cb(round(now, 1), round(((cur - last_b) * 8.0) / (dt * 1e6), 1) if dt > 0 else 0.0)
+                live_cb(round(now, 1), round(rate, 1))
 
-            # Ottimizzazione gigabit: se il throughput iniziale supera 100 Mbps, scala da 4 a 6 worker concorrenti
-            if direction == "down" and not scaled_workers and now >= 0.4 and now < duration - 1.0:
-                current_rate_mbps = (cur * 8.0) / (now * 1e6)
-                if current_rate_mbps > 100.0 and len(threads) < 6:
-                    scaled_workers = True
-                    for _ in range(2):
-                        extra_th = threading.Thread(target=target, daemon=True)
-                        threads.append(extra_th)
-                        extra_th.start()
+            # Detect a fast link from an interval without averaging in TCP startup.
+            if rate > 100.0 and 0.4 <= now < duration - 1.0:
+                for _ in range(worker_limit - len(threads)):
+                    extra_th = threading.Thread(target=target, daemon=True)
+                    threads.append(extra_th)
+                    extra_th.start()
 
             if now >= duration:
                 stop_event.set()
@@ -1171,10 +1169,10 @@ class PerformanceTester:
     def _upload_profile(download_mbps=None):
         # LAN adapter speed does not describe the capacity of the upstream WAN.
         if download_mbps and download_mbps >= 150.0:
-            return 6, 256 * 1024, 25 * 1024 * 1024
+            return 3, 64 * 1024, 25 * 1024 * 1024
         if download_mbps and download_mbps >= 60.0:
-            return 3, 128 * 1024, 10 * 1024 * 1024
-        return 2, 64 * 1024, 2 * 1024 * 1024
+            return 3, 64 * 1024, 10 * 1024 * 1024
+        return 2, 32 * 1024, 2 * 1024 * 1024
 
     def measure_upload_stream(self, duration: float = 8.0, workers=None,
                               idle_rtt: float = 15.0, ping_host: str = "1.1.1.1",
@@ -1191,7 +1189,7 @@ class PerformanceTester:
 
         duration = max(0.1, float(duration))
         _, chunk_size, post_body_size = self._upload_profile(download_mbps)
-        write_buffer = memoryview(_STATIC_UPLOAD_BUFFER)[:chunk_size]
+        write_buffer = memoryview(_STATIC_UPLOAD_BUFFER)
         worker_count = max(1, min(6, int(workers))) if workers is not None else self._upload_workers(
             download_mbps, link_speed_mbps)
         warm = max(1.0, min(1.5, getattr(self, "warmup_duration", 1.5)))
@@ -1202,6 +1200,7 @@ class PerformanceTester:
         state = {"start": None, "bytes": 0, "accepted": 0}
         errors, active, loaded_rtts = [], set(), []
         response_timeouts = []
+        write_timeout = None
         healthy_workers = set()
 
         def record_error(error):
@@ -1210,6 +1209,7 @@ class PerformanceTester:
                     errors.append({"direction": "up", "error": str(error)})
 
         def worker():
+            nonlocal write_timeout
             conn = None
             body_limit = body_len = post_body_size
             try:
@@ -1226,10 +1226,10 @@ class PerformanceTester:
                             if stop.is_set():
                                 break
                             try:
-                                conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2 * chunk_size)
+                                conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * chunk_size)
                             except OSError:
                                 pass
-                        conn.sock.settimeout(0.5)
+                        conn.sock.settimeout(3.5)
                         conn.putrequest("POST", "/__up")
                         conn.putheader("Content-Type", "application/octet-stream")
                         conn.putheader("Content-Length", str(body_len))
@@ -1237,23 +1237,32 @@ class PerformanceTester:
                         conn.putheader("User-Agent", "NetProbe/3.1")
                         conn.endheaders()
                         sent = 0
-                        while sent < body_len and not stop.is_set():
-                            before = time.perf_counter()
+                        while sent < body_len:
                             with lock:
+                                if stop.is_set():
+                                    break
+                                before = time.perf_counter()
+                                if state["start"] is None:
+                                    state["start"] = before
+                                    started.set()
                                 origin = state["start"]
-                            if origin is not None and before - origin >= duration:
-                                stop.set()
+                            if before - origin >= duration:
                                 break
-                            # send(), unlike sendall(), returns the exact partial-write count.
-                            block = write_buffer[:min(chunk_size, body_len - sent)]
-                            n = conn.sock.send(block)
+                            # Wrap within the shared payload for POSTs larger than the buffer.
+                            offset = sent % len(write_buffer)
+                            block = write_buffer[offset:offset + min(chunk_size, body_len - sent)]
+                            try:
+                                n = conn.sock.send(block)
+                            except (socket.timeout, TimeoutError) as exc:
+                                # Keep the offset for a retry, including on SSL sockets.
+                                with lock:
+                                    if write_timeout is None and not stop.is_set():
+                                        write_timeout = {"direction": "up", "error": f"{type(exc).__name__}: {exc}"}
+                                continue
                             if n <= 0:
                                 raise ConnectionError("Upload socket closed")
                             sent += n
                             with lock:
-                                if state["start"] is None:
-                                    state["start"] = before
-                                    started.set()
                                 state["bytes"] += n
                         if sent != body_len or stop.is_set():
                             if sent:
@@ -1293,7 +1302,7 @@ class PerformanceTester:
                             conn = None
                     except Exception as exc:
                         if not stop.is_set():
-                            if isinstance(exc, TimeoutError) and awaiting_response:
+                            if isinstance(exc, (socket.timeout, TimeoutError)) and awaiting_response:
                                 with lock:
                                     healthy_workers.add(threading.get_ident())
                                     response_timeouts.append({"direction": "up", "error": f"{type(exc).__name__}: {exc}"})
@@ -1334,7 +1343,7 @@ class PerformanceTester:
             if started.is_set():
                 threading.Thread(target=pinger, daemon=True).start()
                 last_t, last_b = 0.0, 0
-                while not stop.is_set():
+                while True:
                     with lock:
                         origin = state["start"]
                     stop.wait(min(0.1, max(0.0, duration - (time.perf_counter() - origin))))
@@ -1348,8 +1357,9 @@ class PerformanceTester:
                     if now >= duration or all(f.done() for f in futures):
                         break
         finally:
-            stop.set()
             with lock:
+                stop.set()
+                ended_at = time.perf_counter()
                 connections = list(active)
             for conn in connections:
                 try:
@@ -1358,12 +1368,21 @@ class PerformanceTester:
                     pass
             pool.shutdown(wait=True)
 
+        # Account for successful writes that returned during the shutdown race.
+        if state["bytes"] != series[-1][1]:
+            if len(series) == 1:
+                series.append((ended_at - state["start"], state["bytes"]))
+            else:
+                series[-1] = (series[-1][0], state["bytes"])
         stats = self._summarize_upload(series, warm)
-        valid = bool(healthy_workers) and series[-1][1] >= 2 * 1024 * 1024 and bool(stats["samples"])
+        valid = bool(healthy_workers) and series[-1][1] >= 2 * 1024 * 1024 and len(stats["samples"]) >= 3
         if not valid:
             stats.update(sustained_mbps=0.0, peak_mbps=0.0)
+            if write_timeout is not None:
+                errors.append(write_timeout)
+            errors.extend(response_timeouts)
         stats.update(total_bytes=series[-1][1], duration_s=round(series[-1][0], 2),
-                     errors=errors + (response_timeouts if not valid else []), valid=valid,
+                     errors=errors, valid=valid,
                      invalid_reason=None if valid else "Upload payload or endpoint validation insufficient",
                      workers=worker_count, chunk_size=chunk_size, post_body_size=post_body_size,
                      completed_requests=state["accepted"])
@@ -1371,16 +1390,19 @@ class PerformanceTester:
         return stats, loaded
 
     def _summarize_upload(self, series, warm):
-        stats = self._summarize_stream(series, warm, series[-1][0])
+        stats = self._summarize_stream(series, warm, series[-1][0], min_steady_s=1.0)
         # Preserve stalls in the graph and stability calculation. The upload
         # headline is the mean of the top 80% of post-warmup intervals.
         stable = [(b1 - b0) * 8 / ((t1 - t0) * 1e6)
                   for (t0, b0), (t1, b1) in zip(series, series[1:])
                   if t0 >= warm and t1 > t0]
-        if stable:
+        if any(stable):
             ordered = sorted(stable)
             stats["sustained_mbps"] = round(statistics.mean(ordered[int(len(ordered) * 0.2):]), 2)
             stats["peak_mbps"] = max(stats["peak_mbps"], stats["sustained_mbps"])
+        elif stats["sustained_mbps"] == 0 and series[-1][1] > 0:
+            # A long terminal stall can leave all measured writes in the warm-up.
+            stats = self._summarize_stream(series, 0.0, series[-1][0])
         return stats
 
     def measure_tool_ceiling(self, duration: float = 0.25) -> float:

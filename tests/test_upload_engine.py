@@ -9,7 +9,8 @@ from core.performance import PerformanceTester, _STATIC_UPLOAD_BUFFER
 
 class UploadEngineTests(unittest.TestCase):
     def run_transport(self, reject=False, ceiling=False, fail=False, workers=1,
-                      download_mbps=None, delayed_response=False, write_timeout=False):
+                      download_mbps=None, delayed_response=False, write_timeout=False,
+                      radio_jitter=False):
         connections = []
 
         class Connection:
@@ -22,6 +23,9 @@ class UploadEngineTests(unittest.TestCase):
                 self.options = []
                 self.timeouts = []
                 self.write_sizes = []
+                self.writes_timed_out = self.responses_timed_out = 0
+                self.write_attempts = 0
+                self.write_start = None
                 connections.append(self)
 
             def connect(self):
@@ -47,14 +51,28 @@ class UploadEngineTests(unittest.TestCase):
             def send(self, data):
                 assert isinstance(data, memoryview)
                 assert data.obj is _STATIC_UPLOAD_BUFFER
-                assert len(data) <= 256 * 1024
+                assert len(data) <= 64 * 1024
+                assert self.timeouts[-1] == 3.5
                 self.write_sizes.append(len(data))
-                time.sleep(0.065 if delayed_response else 0.001)
+                n = min(len(data), 32 * 1024 if radio_jitter else 65536)
+                if radio_jitter:
+                    if self.write_start is None:
+                        self.write_start = time.perf_counter()
+                    self.write_attempts += 1
+                    if self.write_attempts % 16 == 0:
+                        self.writes_timed_out += 1
+                        time.sleep(0.02)
+                        raise socket.timeout('The write operation timed out')
+                    # Three workers share 90 Mbps. Pace each against cumulative bytes
+                    # so transient scheduling jitter doesn't change the line rate.
+                    deadline = self.write_start + (self.sent + n) * 8 / 30_000_000
+                    time.sleep(max(0, deadline - time.perf_counter()))
+                else:
+                    time.sleep(0.0325 if delayed_response else 0.001)
                 if write_timeout:
                     raise TimeoutError('write stalled')
                 if fail and self.sent >= 65536:
                     raise ConnectionError('interrupted')
-                n = min(len(data), 65536)  # Always force partial writes.
                 self.sent += n
                 return n
 
@@ -62,6 +80,7 @@ class UploadEngineTests(unittest.TestCase):
                 assert self.sent == self.length
                 if delayed_response:
                     assert 0 < self.timeouts[-1] <= 1.5
+                    self.responses_timed_out += 1
                     time.sleep(self.timeouts[-1])
                     raise TimeoutError('The read operation timed out')
                 status = 403 if reject else 413 if ceiling and self.length > 1024 * 1024 else 200
@@ -87,9 +106,21 @@ class UploadEngineTests(unittest.TestCase):
         tester.speed_scheme = 'http'
         with patch('http.client.HTTPConnection', Connection), patch.object(tester, 'ping_host', return_value={}):
             before = time.perf_counter()
-            result, _ = tester.measure_upload_stream(
-                duration=4.5 if delayed_response else 1.3 if ceiling else 0.48,
-                workers=workers, download_mbps=download_mbps)
+            if radio_jitter:
+                tester.stream_duration = 8.0
+                download = dict(valid=True, sustained_mbps=download_mbps, peak_mbps=480.0,
+                                stability_pct=95.0, total_bytes=400_000_000, duration_s=8.0,
+                                samples=[(8.0, download_mbps)])
+                idle = {"Cloudflare DNS": {"host": "1.1.1.1", "median_ms": 30.0}}
+                with patch.object(tester, 'measure_all_targets', return_value=idle), \
+                     patch.object(tester, 'measure_tool_ceiling', return_value=5000.0), \
+                     patch.object(tester, 'measure_download_stream', return_value=(download, None)):
+                    speed = tester.test_all()['speed']
+                result = {**speed['upload'], 'errors': speed['errors']}
+            else:
+                result, _ = tester.measure_upload_stream(
+                    duration=4.5 if delayed_response else 1.3 if ceiling else 0.48,
+                    workers=workers, download_mbps=download_mbps)
             elapsed = time.perf_counter() - before
         self.assertTrue(all(conn.closed for conn in connections))
         self.assertTrue(all(mbps >= 0 for _, mbps in result['samples']))
@@ -129,9 +160,9 @@ class UploadEngineTests(unittest.TestCase):
         self.assertTrue(result['valid'])
 
     def test_capacity_selects_workers(self):
-        for download, expected in [(None, (2, 64, 2)), (38, (2, 64, 2)),
-                                   (59.9, (2, 64, 2)), (60, (3, 128, 10)),
-                                   (149.9, (3, 128, 10)), (150, (6, 256, 25))]:
+        for download, expected in [(None, (2, 32, 2)), (38, (2, 32, 2)),
+                                   (59.9, (2, 32, 2)), (60, (3, 64, 10)),
+                                   (149.9, (3, 64, 10)), (150, (3, 64, 25))]:
             with self.subTest(download=download):
                 workers, chunk, body = PerformanceTester._upload_profile(download)
                 self.assertEqual((workers, chunk // 1024, body // (1024 * 1024)), expected)
@@ -141,9 +172,9 @@ class UploadEngineTests(unittest.TestCase):
         result, connections, elapsed = self.run_transport(
             workers=None, download_mbps=38.0, delayed_response=True)
         self.assertEqual(result['workers'], 2)
-        self.assertEqual(result['chunk_size'], 64 * 1024)
+        self.assertEqual(result['chunk_size'], 32 * 1024)
         self.assertEqual(result['post_body_size'], 2 * 1024 * 1024)
-        self.assertTrue(all(max(c.write_sizes) == 64 * 1024 for c in connections))
+        self.assertTrue(all(max(c.write_sizes) == 32 * 1024 for c in connections))
         self.assertTrue(result['valid'])
         self.assertIsNone(result['invalid_reason'])
         self.assertGreaterEqual(result['total_bytes'], 2 * 1024 * 1024)
@@ -152,6 +183,21 @@ class UploadEngineTests(unittest.TestCase):
         self.assertEqual(result['completed_requests'], 0)
         self.assertEqual(result['errors'], [])
         self.assertLess(elapsed, 5.0)
+
+    def test_fast_download_radio_upload_survives_timeouts(self):
+        upload, connections, _ = self.run_transport(
+            workers=None, download_mbps=415.0, delayed_response=True, radio_jitter=True)
+        self.assertTrue(upload['valid'])
+        self.assertIsNone(upload['invalid_reason'])
+        self.assertGreaterEqual(len(upload['samples']), 3)
+        self.assertAlmostEqual(upload['mbps'], 85.0, delta=10.0)
+        self.assertEqual(upload['errors'], [])
+        self.assertEqual(len(connections), 3)
+        for conn in connections:
+            self.assertGreater(conn.writes_timed_out, 1)
+            self.assertEqual(conn.responses_timed_out, 1)
+            self.assertEqual(max(conn.write_sizes), 64 * 1024)
+            self.assertIn((socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024), conn.options)
 
     def test_write_timeouts_do_not_validate_upload(self):
         result, _, _ = self.run_transport(write_timeout=True)
@@ -168,3 +214,13 @@ class UploadEngineTests(unittest.TestCase):
         result = PerformanceTester()._summarize_upload(series, 1.5)
         self.assertEqual(result['sustained_mbps'], 800)
         self.assertEqual(len(result['samples']), 25)
+
+    def test_download_trims_warmup_when_four_seconds_remain(self):
+        tester = PerformanceTester()
+        series = [(i / 10, max(i - 15, 0) * 6_125_000) for i in range(81)]
+        for sample_count, expected in [(81, 490), (56, 490), (55, 490 * 3.9 / 5.4)]:
+            with self.subTest(sample_count=sample_count):
+                samples = series[:sample_count]
+                result = tester._summarize_stream(samples, 1.5, samples[-1][0])
+                self.assertAlmostEqual(result['sustained_mbps'], expected, places=2)
+                self.assertEqual(result['samples'][0], (0.1, 0.0))
