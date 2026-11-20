@@ -419,13 +419,115 @@ function renderWAN(wan, ixp) {
   const ixpRttEl = document.getElementById("wan-ixp-rtt");
   if (ixpRttEl) ixpRttEl.textContent = (!isUnidentifiedIxp && ixpData.rtt_to_ixp_ms) ? `${ixpData.rtt_to_ixp_ms} ms` : "N/D";
 
-  const ixpPdbEl = document.getElementById("wan-ixp-peeringdb");
-  if (ixpPdbEl) {
-    const pdbFacs = ixpData.peeringdb_facilities || [];
-    if (pdbFacs.length > 0) {
-      ixpPdbEl.textContent = pdbFacs.slice(0, 4).map(f => f.name).join(", ");
-    } else {
-      ixpPdbEl.textContent = "Nessuna struttura IXP pubblica registrata per l'ASN (Transito PNI diretto)";
+  const presence = document.getElementById("wan-ixp-peeringdb");
+  if (presence) renderPresence(presence, wan, ixpData);
+}
+
+function renderPresence(container, wan, ixp) {
+  const presence = ixp.network_presence || {
+    exchange_groups: ixp.peeringdb_exchange_groups || { unlocated: ixp.peeringdb_facilities },
+    availability: "legacy",
+  };
+  const match = String(wan.asn || "").trim().match(/^(?:AS)?([1-9][0-9]*)$/i);
+  const asn = match ? Number(match[1]) : null;
+  let name = wan.isp || presence.access_name;
+  if (asn === 3269 && (!name || name.toLowerCase().includes("telecom italia"))) {
+    name = name ? `TIM (${name})` : "TIM";
+  }
+  const network = [name, asn && `AS${asn}`].filter(Boolean).join(" · ");
+  const uncertain = !asn || (wan.privacy_and_routing || {}).is_vpn_or_proxy;
+  container.textContent = "";
+
+  function paragraph(value) {
+    const note = document.createElement("p");
+    note.textContent = value;
+    container.append(note);
+  }
+
+  function participant(item) {
+    const roles = {access: "accesso", backbone: "backbone correlato", related: "rete correlata", affiliate: "affiliata"};
+    const role = roles[item.relationship];
+    const label = `AS${item.asn} ${item.name || ""}`.trim();
+    return role ? `${label} (${role})` : label;
+  }
+
+  function appendSources(cell, sources) {
+    for (const source of sources || []) {
+      cell.append(" ");
+      if (typeof source.url === "string" && source.url.startsWith("https://")) {
+        const link = document.createElement("a");
+        link.href = source.url;
+        link.textContent = source.name;
+        cell.append(link);
+      } else {
+        cell.append(source.name);
+      }
+    }
+  }
+
+  paragraph(uncertain ? "ISP di accesso incerto" + (network ? ` · rete WAN rilevata ${network}` : "")
+    : `ISP di accesso rilevato · ${network}`);
+  const related = (presence.related_networks || []).map(participant).join(", ");
+  if (related) paragraph(`Reti correlate · ${related}`);
+  paragraph("PeeringDB ha copertura variabile; gli elenchi IXP integrativi coprono Namex Roma e MIX Milano.");
+  paragraph("Le adesioni IXP non confermano il transito del traffico, una struttura o un PoP dell’operatore.");
+  if (presence.unavailable?.length) paragraph(`Fonti non disponibili · ${presence.unavailable.join(", ")}`);
+  if (presence.cached_sources?.length) paragraph(`Ultimi dati verificati in cache · ${presence.cached_sources.join(", ")}`);
+  if (presence.availability === "legacy") {
+    paragraph("Il report non contiene una verifica aggiornata delle adesioni, delle strutture o dei PoP.");
+  }
+
+  const regions = [["italy", "Italia"], ["europe", "Europa fuori Italia"], ["world", "Resto del mondo"],
+    ["unlocated", "Località non classificata"]];
+  const sections = [
+    ["exchange_groups", "Presenza IXP", ["Punto di interscambio", "Città", "Paese", "Partecipanti e fonti"]],
+    ["facility_groups", "Strutture di interconnessione e PoP", ["Struttura", "Città", "Paese", "Rete", "Evidenza", "Fonti"]],
+  ];
+  for (const [region, label] of regions) {
+    for (const [key, title, headings] of sections) {
+      const records = presence[key]?.[region] || [];
+      if (!records.length && region === "unlocated") continue;
+      const isExchange = key === "exchange_groups";
+      const table = document.createElement("table");
+      table.className = "detail-table";
+      table.createCaption().textContent = `${title} · ${label}`;
+      const header = table.createTHead().insertRow();
+      for (const heading of headings) {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = heading;
+        header.append(cell);
+      }
+      const body = table.createTBody();
+      for (const record of records) {
+        const row = body.insertRow();
+        for (const value of [record.name, record.city, record.country]) row.insertCell().textContent = value || "–";
+        if (isExchange) {
+          const cell = row.insertCell();
+          for (const item of record.participants || []) {
+            const member = document.createElement("div");
+            member.textContent = participant(item);
+            appendSources(member, item.sources);
+            cell.append(member);
+          }
+          if (!cell.hasChildNodes()) cell.textContent = "–";
+        } else {
+          row.insertCell().textContent = participant({asn: record.asn, ...record.network});
+          row.insertCell().textContent = record.kind === "pop" ? "PoP documentato" : "Interconnessione";
+          appendSources(row.insertCell(), record.sources);
+        }
+      }
+      const hasDirect = records.some(row => isExchange
+        ? (row.participants || []).some(item => item.asn === asn) : row.asn === asn);
+      if (!hasDirect) {
+        const cell = body.insertRow().insertCell();
+        cell.colSpan = headings.length;
+        const evidence = isExchange ? "adesioni IXP" : "strutture o PoP";
+        cell.textContent = !asn ? "Nessun dato per l’ISP di accesso · ASN non rilevato."
+          : records.length ? `Nessun dato su ${evidence} per AS${asn} nelle fonti disponibili.`
+          : `Nessun dato su ${evidence} nelle fonti disponibili per questa area.`;
+      }
+      container.append(table);
     }
   }
 }

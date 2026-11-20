@@ -151,6 +151,11 @@ main.container { padding-top: 20px; padding-bottom: 48px; }
 .detail-table td.label { color: var(--text-muted); width: 42%; }
 .detail-table td.value { font-weight: 500; word-break: break-word; font-variant-numeric: tabular-nums; }
 
+#wan-ixp-peeringdb { overflow-x: auto; }
+#wan-ixp-peeringdb p { margin: 10px 0; }
+#wan-ixp-peeringdb caption { text-align: left; font-weight: 600; padding-top: 16px; }
+#wan-ixp-peeringdb a { color: var(--text); text-decoration: underline; }
+
 /* Semantic status pills retain text contrast in both color schemes. */
 .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--fill-subtle); color: var(--text); border: 1px solid var(--stroke-strong); }
 .badge-success { background: rgba(79, 133, 101, .12); border-color: rgba(79, 133, 101, .4); }

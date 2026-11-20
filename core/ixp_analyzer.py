@@ -21,6 +21,7 @@ import subprocess
 import re
 import json
 import time
+import tempfile
 import socket
 import statistics
 import ipaddress
@@ -29,6 +30,9 @@ import urllib.error
 import concurrent.futures
 from typing import Dict, List, Any, Optional, Tuple
 
+from core.peering_presence import (
+    EXCHANGE_LISTS, RELATED_NETWORKS, access_asn, exchange_roster, group_exchanges, group_facilities,
+)
 from core.path_latency import bound_path_rtts, min_rtt
 
 from core.platform_info import is_macos, is_linux, is_windows, run_cmd
@@ -1788,19 +1792,18 @@ class IXPAnalyzer:
         matched_ixp, match_evidence = self._find_ixp_in_hops(hops)
 
         # 6. PeeringDB lookup per ASN utente
-        user_asn = wan_data.get("asn") or ""
-        asn_clean = re.sub(r"[^\d]", "", str(user_asn))
+        asn_int = access_asn(wan_data)
         peeringdb_info = {}
-        if asn_clean:
-            asn_int = int(asn_clean)
+        if asn_int:
             if progress_cb:
-                progress_cb(f"Verifica strutture di peering PeeringDB per AS{asn_clean}...", 35)
+                progress_cb(f"Verifica fonti di presenza IXP, strutture e PoP per AS{asn_int}...", 35)
             peeringdb_info = self.get_peeringdb_for_asn(asn_int)
-            if not peeringdb_info and asn_int in EMBEDDED_ASN_PEERING_HUBS:
-                peeringdb_info = {
-                    "asn": asn_int,
-                    "facilities": EMBEDDED_ASN_PEERING_HUBS[asn_int]
-                }
+            if (not peeringdb_info or "PeeringDB (adesioni IXP)" in
+                    peeringdb_info.get("network_presence", {}).get("unavailable", [])):
+                if asn_int in EMBEDDED_ASN_PEERING_HUBS and not peeringdb_info.get("facilities"):
+                    peeringdb_info = {
+                        **peeringdb_info, "asn": asn_int, "facilities": EMBEDDED_ASN_PEERING_HUBS[asn_int],
+                    }
 
         # 7. Classificazione IXP / PNI
         classification = self._classify_exchange(
@@ -1816,7 +1819,7 @@ class IXPAnalyzer:
 
         is_identified = classification.get("is_identified", bool(matched_ixp and match_evidence))
         egress_ip = classification.get("matched_hop_ip")
-        wan_asn_val = int(asn_clean) if asn_clean else None
+        wan_asn_val = asn_int
         dest_asn_val = 13335 if (target == "1.1.1.1" or any(h.get("asn") == 13335 for h in hops)) else (15169 if target == "8.8.8.8" else None)
 
         # 8. Mappatura Facility Datacenter Campus
@@ -1886,6 +1889,8 @@ class IXPAnalyzer:
             "path_mtu": path_mtu,
             "hop2_skipped_hops": hop2_metrics.get("skipped_hops", []),
             "peeringdb_facilities": self._compact_peering_presence(peeringdb_info.get("facilities", [])),
+            **({"network_presence": peeringdb_info["network_presence"]} if "network_presence" in peeringdb_info else {}),
+            **({"peeringdb_exchange_groups": peeringdb_info["exchange_groups"]} if "exchange_groups" in peeringdb_info else {}),
             "analysis_notes": classification.get("notes", []),
             "hypothesis": classification.get("hypothesis"),
             "is_identified": is_identified,
@@ -2492,72 +2497,147 @@ class IXPAnalyzer:
         return None, None
 
     def get_peeringdb_for_asn(self, asn: int) -> Dict[str, Any]:
-        """
-        Interroga l'API ufficiale di PeeringDB per conoscere i punti di presenza
-        e gli IXP in cui l'operatore utente ha peering pubblico.
-        Include cache locale su disco per evitare richieste ripetute.
-        """
-        # Carica cache
+        """Look up public presence, keeping direct PeeringDB data for path inference."""
         cache = {}
-        if os.path.exists(self.peeringdb_cache_file):
-            try:
-                with open(self.peeringdb_cache_file, "r", encoding="utf-8") as f:
-                    cache = json.load(f)
-            except Exception:
-                cache = {}
-
-        asn_key = str(asn)
-        now = time.time()
-        # Se presente in cache da meno di 7 giorni, usa la cache
-        if asn_key in cache:
-            entry = cache[asn_key]
-            if (now - entry.get("timestamp", 0)) < (7 * 86400) and entry.get("data", {}).get("schema_version") == 2:
-                return entry.get("data", {})
-
-        def fetch(endpoint, query):
-            req = urllib.request.Request(f"https://www.peeringdb.com/api/{endpoint}?{query}",
-                headers={"User-Agent": "NetProbe/2.0 (Network Peering Intelligence)"})
-            with urllib.request.urlopen(req, timeout=3.0) as response:
-                return json.loads(response.read().decode("utf-8")).get("data", [])
-
-        def optional_fetch(endpoint, query):
-            try:
-                return fetch(endpoint, query)
-            except Exception:
-                return []
-
         try:
-            netixlan = fetch("netixlan", f"asn={asn}&depth=2")
-            netfac = optional_fetch("netfac", f"asn={asn}&depth=2")
-            ix_ids = sorted({str(item["ix_id"]) for item in netixlan if item.get("ix_id")})
-            exchanges = optional_fetch("ix", "id__in=" + ",".join(ix_ids)) if ix_ids else []
-            by_id = {item["id"]: item for item in exchanges}
-            prefixes = optional_fetch("ixpfx", "ix__in=" + ",".join(ix_ids)) if ix_ids else []
-            for item in netixlan:
-                ix = by_id.get(item.get("ix_id"), {})
-                item["city"] = item.get("city") or ix.get("city")
-                item["prefixes"] = [p["prefix"] for p in prefixes
-                                    if p.get("ix_id", p.get("ixlan_id")) == item.get("ix_id")
-                                    and p.get("status", "ok") == "ok"]
-            for item in netfac:
-                facility = item.get("fac") or {}
-                item["city"] = item.get("city") or facility.get("city")
-                item["name"] = item.get("name") or facility.get("name")
-            # Retain the original list/key for existing JSON consumers.
-            facilities = [{k: item.get(k) for k in ("name", "ix_id", "ipaddr4", "ipaddr6", "speed", "city")}
-                          for item in netixlan]
-            result = {"asn": asn, "facilities": facilities, "netixlan": netixlan,
-                      "netfac": netfac, "schema_version": 2}
-            cache[asn_key] = {"timestamp": now, "data": result}
-            try:
-                with open(self.peeringdb_cache_file, "w", encoding="utf-8") as f:
-                    json.dump(cache, f, ensure_ascii=False, indent=2)
-            except Exception:
-                pass
+            with open(self.peeringdb_cache_file, encoding="utf-8") as stream:
+                cache = json.load(stream)
+        except (OSError, ValueError):
+            pass
+        entry = cache.get(str(asn), {})
+        now = time.time()
+        if now - entry.get("timestamp", 0) < 7 * 86400 and entry.get("data", {}).get("schema_version") == 4:
+            return entry["data"]
 
-            return result
-        except Exception:
-            return cache.get(asn_key, {}).get("data", {})
+        unavailable = []
+        cached_sources = []
+        prior_sources = entry.get("source_data", {})
+        source_data = {}
+
+        def fetch(endpoint, query, label):
+            key = f"{endpoint}?{query}"
+            req = urllib.request.Request(
+                f"https://www.peeringdb.com/api/{key}",
+                headers={"User-Agent": "NetProbe/2.0 (Network Peering Intelligence)"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    rows = json.load(response)["data"]
+                if isinstance(rows, list):
+                    source_data[key] = rows
+                    return [dict(row) for row in rows]
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            source = f"PeeringDB ({label})"
+            unavailable.append(source)
+            if key in prior_sources:
+                cached_sources.append(source)
+                return [dict(row) for row in prior_sources[key]]
+            return []
+
+        def identifiers(values):
+            return ",".join(sorted(map(str, values)))
+
+        def query_by_asn(values):
+            return f"asn={asn}" if len(values) == 1 else "asn__in=" + identifiers(values)
+
+        networks = {asn: {"relationship": "access"}, **RELATED_NETWORKS.get(asn, {})}
+        registered = fetch("net", query_by_asn(networks), "reti")
+        detected = next((item for item in registered if item.get("asn") == asn), {})
+        if detected.get("org_id"):
+            registered += fetch("net", f"org_id={detected['org_id']}", "reti correlate")
+        ids_to_asns = {}
+        for item in registered:
+            number = item.get("asn")
+            if not number or item.get("status", "ok") != "ok":
+                continue
+            network = networks.setdefault(number, {"relationship": "related"})
+            networks[number] = {**network, "name": item.get("name") or network.get("name")}
+            if item.get("id"):
+                ids_to_asns[item["id"]] = number
+
+        memberships = fetch("netixlan", query_by_asn(networks), "adesioni IXP")
+        ix_ids = {item["ix_id"] for item in memberships if item.get("ix_id") and item.get("asn") in networks}
+        by_id = {item["id"]: item for item in fetch("ix", "id__in=" + identifiers(ix_ids), "località IXP")} if ix_ids else {}
+
+        netixlan = [item for item in memberships if item.get("asn") == asn]
+        own_ix_ids = {item["ix_id"] for item in netixlan if item.get("ix_id")}
+        prefixes = fetch("ixpfx", "ix__in=" + identifiers(own_ix_ids), "prefissi IXP") if own_ix_ids else []
+        for item in netixlan:
+            ix = by_id.get(item.get("ix_id"), {})
+            item["name"] = item.get("name") or ix.get("name")
+            item["city"] = item.get("city") or ix.get("city")
+            item["prefixes"] = [prefix["prefix"] for prefix in prefixes
+                                if prefix.get("ix_id", prefix.get("ixlan_id")) == item.get("ixlan_id", item.get("ix_id"))
+                                and prefix.get("status", "ok") == "ok"]
+
+        netfac = []
+        if ids_to_asns:
+            # netfac uses net_id. An ASN filter can return the entire facility table.
+            records = fetch("netfac", "net_id__in=" + identifiers(ids_to_asns), "adesioni a strutture")
+            for item in records:
+                number = ids_to_asns.get(item.get("net_id"))
+                if number is not None and item.get("local_asn") in (None, number):
+                    netfac.append({**item, "asn": number})
+        fac_ids = {item["fac_id"] for item in netfac if item.get("fac_id")}
+        facility_data = fetch("fac", "id__in=" + identifiers(fac_ids)
+                              + "&fields=id,name,city,country,region_continent", "località delle strutture") if fac_ids else []
+        by_fac_id = {item["id"]: item for item in facility_data}
+        for item in netfac:
+            facility = by_fac_id.get(item.get("fac_id"), {})
+            item["city"] = item.get("city") or facility.get("city")
+            item["name"] = item.get("name") or facility.get("name")
+
+        # Exchange-published memberships supplement display data and carry no path evidence.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(EXCHANGE_LISTS)) as executor:
+            roster_jobs = [executor.submit(exchange_roster, source, networks) for source in EXCHANGE_LISTS]
+            for source, job in zip(EXCHANGE_LISTS, roster_jobs):
+                label = source[0]
+                try:
+                    ix_id, exchange, members = source_data[label] = job.result()
+                except (OSError, ValueError):
+                    unavailable.append(label)
+                    if label not in prior_sources:
+                        continue
+                    cached_sources.append(label)
+                    ix_id, exchange, members = prior_sources[label]
+                by_id[ix_id] = {**by_id.get(ix_id, {}), **exchange}
+                memberships.extend(members)
+
+        result = {
+            "asn": asn, "schema_version": 4, "netixlan": netixlan,
+            "facilities": [{key: item.get(key) for key in ("name", "ix_id", "ipaddr4", "ipaddr6", "speed", "city")}
+                           for item in netixlan],
+            "netfac": [item for item in netfac if item["asn"] == asn],
+            "network_presence": {
+                "access_name": networks[asn].get("name"),
+                "related_networks": [{"asn": number, **network} for number, network in sorted(networks.items())
+                                     if number != asn],
+                "exchange_groups": group_exchanges(memberships, by_id, networks),
+                "facility_groups": group_facilities(netfac, by_fac_id, networks),
+                "unavailable": unavailable,
+                "cached_sources": cached_sources,
+            },
+        }
+
+        if not unavailable:
+            cache[str(asn)] = {"timestamp": now, "data": result, "source_data": source_data}
+            temporary_path = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.cache_dir, delete=False) as stream:
+                    temporary_path = stream.name
+                    json.dump(cache, stream, ensure_ascii=False, indent=2)
+                os.replace(temporary_path, self.peeringdb_cache_file)
+                temporary_path = None
+            except OSError:
+                pass
+            finally:
+                if temporary_path is not None:
+                    try:
+                        os.unlink(temporary_path)
+                    except OSError:
+                        pass
+        return result
 
     def _classify_exchange(
         self,
@@ -2707,7 +2787,8 @@ class IXPAnalyzer:
 
         notes.append("Nessun hop nel traceroute appartiene a una subnet Peering LAN o presenta reverse DNS di un IXP noto.")
         if facilities:
-            fac_names = [f["name"] for f in facilities if "MIX" in f.get("name", "") or "Namex" in f.get("name", "") or "TOP-IX" in f.get("name", "")][:3]
+            fac_names = [name for facility in facilities if (name := facility.get("name"))
+                         and any(hub in name for hub in ("MIX", "Namex", "TOP-IX"))][:3]
             if fac_names:
                 notes.append(f"L'operatore mantiene peering pubblico registrato su: {', '.join(fac_names)}.")
 
@@ -2969,12 +3050,10 @@ class IXPAnalyzer:
         hop2_metrics = hop2_metrics or {}
         matched_ixp, match_evidence = self._find_ixp_in_hops(hops)
 
-        user_asn = wan_data.get("asn") or ""
-        asn_clean = re.sub(r"[^\d]", "", str(user_asn))
+        asn_int = access_asn(wan_data)
         supplied_peeringdb = peeringdb_info
         peeringdb_info = {}
-        if asn_clean:
-            asn_int = int(asn_clean)
+        if asn_int:
             if os.path.exists(self.peeringdb_cache_file):
                 try:
                     with open(self.peeringdb_cache_file, "r", encoding="utf-8") as f:
@@ -3004,7 +3083,7 @@ class IXPAnalyzer:
         )
         is_identified = classification.get("is_identified", bool(matched_ixp and match_evidence))
         egress_ip = classification.get("matched_hop_ip")
-        wan_asn_val = int(asn_clean) if asn_clean else None
+        wan_asn_val = asn_int
         dest_asn_val = 13335 if (target == "1.1.1.1" or any(h.get("asn") == 13335 for h in hops)) else (15169 if target == "8.8.8.8" else None)
 
         for h in hops:
@@ -3079,6 +3158,8 @@ class IXPAnalyzer:
             "access_profile": access_profile,
             "hop2_bng": ({"ip": hop2_metrics.get("ip") or hops[1].get("ip"), **hop2_metrics} if len(hops) > 1 and hop2_metrics else None),
             "peeringdb_facilities": self._compact_peering_presence(peeringdb_info.get("facilities", [])),
+            **({"network_presence": peeringdb_info["network_presence"]} if "network_presence" in peeringdb_info else {}),
+            **({"peeringdb_exchange_groups": peeringdb_info["exchange_groups"]} if "exchange_groups" in peeringdb_info else {}),
             "analysis_notes": classification.get("notes", []),
             "hypothesis": classification.get("hypothesis"),
             "is_identified": is_identified,

@@ -190,7 +190,18 @@ in a link hostname; school aggregators also expose `access_province` and `pop_to
 Public IXP traversal requires a peering LAN prefix match or an explicit IXP domain
 signature. PeeringDB city intersections describe co-located presence, not confirmed
 switch traversal. Unresolved locations and buildings remain null. PeeringDB cache
-schema v2 retains `facilities` and adds `netixlan` prefixes and `netfac` city records;
+schema v4 retains direct PeeringDB records for routing analysis.
+`ixp.network_presence` groups documented IXP memberships, interconnection
+facilities, and operator-published PoPs in Italy, elsewhere in Europe, and the
+rest of the world. Records with insufficient location data appear separately.
+The IXP view identifies the access ISP and lists each network by its own ASN,
+including Sparkle AS6762 as TIM AS3269's related backbone. The Namex Roma and
+MIX Milano rosters complement PeeringDB. To add another exchange, register its
+first-party roster and PeeringDB exchange ID in `core/peering_presence.py`.
+Each IXP participant and facility or PoP record includes its source. Facility
+evidence comes from a PeeringDB network-to-facility record and PoP evidence
+comes from an explicit operator announcement. The view shows gaps and failed
+sources alongside available records.
 API relationships follow the [PeeringDB API documentation](https://www.peeringdb.com/apidocs/).
 
 `optical_routing.copp_clamped` flags RTT inversions sanitized with dedicated pings
@@ -206,7 +217,7 @@ in addition to its original parameters. Pass the recorded `hop2_bng` dictionary
 as `hop2_metrics` to preserve the dedicated probe's IP association.
 
 Exported diagnostic reports (`netprobe_report_*.json`) stay local and are ignored by Git.
-PeeringDB evidence in each report list is deduplicated by facility ID and name,
+PeeringDB evidence used for path inference is deduplicated by facility ID and name,
 capped at 25 records, and excludes nested API expansions. The full cache remains
 available for classification; other diagnostics can still increase total report size.
 

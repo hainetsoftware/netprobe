@@ -7,6 +7,7 @@ e riepiloghi visuali delle stime di rete.
 import sys
 import os
 from typing import Dict, Any, List
+from core.peering_presence import format_presence_rows
 from core.system_info import format_system_header
 
 # Assicura encoding UTF-8 per console multipiattaforma (Windows cp1252 / CI fix)
@@ -515,13 +516,6 @@ class TerminalUI:
             self.print_kv("Indice di Efficienza di Routing", f"{opt.get('routing_efficiency_pct')}% ({opt.get('detour_rating')})")
         self.print_kv("Ritardo di Accodamento & Switch", _nd(opt.get('switching_and_queuing_delay_ms'), ' ms'))
 
-        # PeeringDB presenze ASN operatore
-        pdb_facs = ixp.get("peeringdb_facilities", [])
-        if pdb_facs:
-            fac_names = [f["name"] for f in pdb_facs[:4] if f.get("name")]
-            if fac_names:
-                self.print_kv("Poli di Peering Pubblico AS Operatore", ", ".join(fac_names))
-
         # Facility Datacenter & Mappa Infrastrutturale
         fac = ixp.get("datacenter_facility") or opt.get("datacenter_facility")
         if fac:
@@ -553,6 +547,13 @@ class TerminalUI:
         else:
             self.print_kv("Bandwidth-Delay Product (BDP)", f"{bdp.get('bdp_kb')} KB ({bdp.get('bdp_bytes')} bytes)")
             self.print_kv("Finestra TCP Consigliata (Socket Buffer)", f"{bdp.get('recommended_tcp_window_kb')} KB")
+        for line, style in format_presence_rows(full_data.get("wan") or {}, ixp):
+            if style == "bold_yellow":
+                self.print_section_header(line)
+            else:
+                print(f"  {line}")
+        print()
+
         print()
 
         # MOS ITU-T G.107

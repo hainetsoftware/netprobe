@@ -144,9 +144,10 @@ def export_report(data: dict, file_path: str):
                 js_content = f.read()
 
             html_content = html_content.replace('<link rel="stylesheet" href="/static/style.css">', f"<style>\n{css_content}\n</style>")
+            report_json = json.dumps(data, ensure_ascii=False).replace("<", r"\u003c")
             injected_js = f"""
             <script>
-            window.PRELOADED_NETPROBE_DATA = {json.dumps(data, ensure_ascii=False)};
+            window.PRELOADED_NETPROBE_DATA = {report_json};
             </script>
             <script>
             {js_content.replace('fetch("/api/data")', 'Promise.resolve({ json: () => Promise.resolve(window.PRELOADED_NETPROBE_DATA) })')}

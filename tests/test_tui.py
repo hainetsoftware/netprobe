@@ -417,8 +417,10 @@ class TestTextualTUIApp(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(t_hops.can_focus)
 
             t_peering = app_eth.query_one("#table-peeringdb", DataTable)
-            self.assertGreaterEqual(t_peering.row_count, 1)
-            self.assertTrue(t_peering.can_focus)
+            self.assertEqual(t_peering.row_count, 0)
+            self.assertFalse(t_peering.display)
+            gap = app_eth.query_one("#gap-table-peeringdb", Label)
+            self.assertIn("Nessun dato su adesioni IXP", str(gap.content))
 
             t_devs = app_eth.query_one("#table-devices", DataTable)
             self.assertGreaterEqual(t_devs.row_count, 1)

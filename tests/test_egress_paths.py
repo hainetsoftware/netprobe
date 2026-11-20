@@ -297,22 +297,73 @@ class EgressPathTests(unittest.TestCase):
         self.assertEqual(result['metro_egress']['exit_paths'][0]['city'], 'Roma')
 
     def test_peeringdb_enrichment_and_cache(self):
+        from io import BytesIO
+
         responses = {
-            'netixlan': [{'ix_id': 10, 'name': 'Example IX', 'ipaddr4': '9.8.7.1'}],
-            'netfac': [{'fac': {'name': 'Rome DC', 'city': 'Rome'}}],
-            'ix': [{'id': 10, 'city': 'Rome'}],
-            'ixpfx': [{'ix_id': 10, 'prefix': '9.8.7.0/24'}]}
+            "net?asn=137": [{"asn": 137, "name": "GARR", "id": 99}],
+            "netixlan?asn=137": [{"ix_id": 10, "ixlan_id": 99, "asn": 137, "ipaddr4": "9.8.7.1"}],
+            "ix?id__in=10": [{"id": 10, "name": "Example IX", "city": "Rome",
+                             "country": "IT", "region_continent": "Europe"}],
+            "ixpfx?ix__in=10": [{"ixlan_id": 99, "prefix": "9.8.7.0/24"}],
+            "netfac?net_id__in=99": [{"net_id": 99, "fac_id": 20}],
+            "fac?id__in=20&fields=id,name,city,country,region_continent": [
+                {"id": 20, "name": "Rome DC", "city": "Rome", "country": "IT", "region_continent": "Europe"},
+            ],
+        }
+
         def response(req, **kw):
-            from io import BytesIO
-            endpoint = req.full_url.split('/api/')[1].split('?')[0]
-            return BytesIO(json.dumps({'data': responses[endpoint]}).encode())
-        with patch('core.ixp_analyzer.urllib.request.urlopen', side_effect=response) as request:
+            key = req.full_url.split("/api/", 1)[1]
+            return BytesIO(json.dumps({"data": responses[key]}).encode())
+
+        with patch("core.ixp_analyzer.exchange_roster", side_effect=lambda source, _: (source[2], {}, [])), \
+             patch("core.ixp_analyzer.urllib.request.urlopen", side_effect=response) as request:
             result = self.analyzer.get_peeringdb_for_asn(137)
-            self.assertEqual(result['netixlan'][0]['prefixes'], ['9.8.7.0/24'])
-            self.assertEqual(result['netfac'][0]['city'], 'Rome')
-            self.assertEqual(result['facilities'][0]['city'], 'Rome')
+            self.assertEqual(result["netixlan"][0]["prefixes"], ["9.8.7.0/24"])
+            self.assertEqual(result["netfac"][0]["city"], "Rome")
+            self.assertEqual(result["facilities"][0]["city"], "Rome")
+            self.assertEqual(result["network_presence"]["facility_groups"]["italy"][0]["asn"], 137)
             self.assertEqual(self.analyzer.get_peeringdb_for_asn(137), result)
-            self.assertEqual(request.call_count, 4)
+            self.assertEqual(request.call_count, len(responses))
+
+
+    def test_peeringdb_groups_related_networks_by_location_and_exchange_id(self):
+        from io import BytesIO
+
+        mix = {"id": 35, "name": "MIX-IT", "city": "Milan", "country": "IT", "region_continent": "Europe"}
+        linx = {"id": 18, "name": "LINX LON1", "city": "London", "country": "GB", "region_continent": "Europe"}
+        ashburn = {"id": 1, "name": "Equinix Ashburn", "country": "US", "region_continent": "North America"}
+        fastweb = {"asn": 12874, "org_id": 1456, "name": "Fastweb"}
+        vodafone = {"asn": 30722, "org_id": 1456, "name": "Vodafone Italy"}
+        responses = {
+            "net?asn=12874": [fastweb],
+            "net?org_id=1456": [fastweb, vodafone],
+            "netixlan?asn__in=12874,30722": [
+                {"ix_id": 35, "asn": 12874}, {"ix_id": 35, "asn": 12874},
+                {"ix_id": 35, "asn": 30722}, {"ix_id": 18, "asn": 12874},
+                {"ix_id": 1, "asn": 30722}, {"ix_id": 99, "asn": 30722},
+                {"ix_id": 100, "asn": 30722, "operational": False},
+            ],
+            "ix?id__in=1,100,18,35,99": [mix, linx, ashburn, {"id": 99, "name": "Unknown"},
+                                         {"id": 100, "name": "Inactive"}],
+            "ixpfx?ix__in=18,35": [],
+        }
+
+        def response(request, **kwargs):
+            return BytesIO(json.dumps({"data": responses[request.full_url.split("/api/")[1]]}).encode())
+
+        with patch("core.ixp_analyzer.exchange_roster", side_effect=lambda source, _: (source[2], {}, [])), \
+             patch("core.ixp_analyzer.urllib.request.urlopen", side_effect=response):
+            result = self.analyzer.get_peeringdb_for_asn(12874)
+        groups = result["network_presence"]["exchange_groups"]
+        self.assertEqual({key: [item["name"] for item in rows] for key, rows in groups.items()},
+                         {"italy": ["MIX-IT"], "europe": ["LINX LON1"],
+                          "world": ["Equinix Ashburn"], "unlocated": ["Unknown"]})
+        participants = groups["italy"][0]["participants"]
+        self.assertEqual([(row["asn"], row["name"], row["relationship"]) for row in participants],
+                         [(12874, "Fastweb", "access"), (30722, "Vodafone Italy", "related")])
+        self.assertEqual({item["asn"] for item in result["netixlan"]}, {12874})
+        report = self.analyzer.reclassify_offline({"asn": 12874}, [], peeringdb_info=result)
+        self.assertEqual(report["network_presence"]["exchange_groups"], groups)
 
 
 if __name__ == '__main__':

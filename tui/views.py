@@ -10,6 +10,11 @@ Genera le righe testuali formattate con attributi per ogni scheda:
 
 import json
 from typing import Dict, Any, List, Tuple, Optional
+from core.peering_presence import (
+    PRESENCE_REGIONS, PRESENCE_TITLES, access_asn, exchange_row, facility_row,
+    format_presence_rows, network_identity, presence_display, presence_notes,
+    presence_sections, related_display, row_sources,
+)
 from core.system_info import format_system_header
 
 
@@ -603,13 +608,7 @@ def format_routing_ixp(data: Dict[str, Any]) -> List[Tuple[str, str]]:
     if opt.get("calculation_basis"):
         lines.append((f" Base di Calcolo Efficienza      : {opt.get('calculation_basis')}", "dim"))
 
-    # Poli di Peering AS Operatore (PeeringDB)
-    pdb_facs = ixp.get("peeringdb_facilities", [])
-    if pdb_facs:
-        fac_names = [f["name"] for f in pdb_facs[:4] if f.get("name")]
-        if fac_names:
-            lines.append((f" Poli Peering Pubblico AS Operat.: {', '.join(fac_names)}", "normal"))
-
+    lines.extend(format_presence_rows(data.get("wan") or {}, ixp))
     lines.append(("", "normal"))
 
     # Note di analisi topologica
@@ -872,6 +871,8 @@ from textual.widgets import Label, Static, DataTable
 from textual.containers import Vertical, Horizontal, Container, VerticalScroll
 from textual.reactive import reactive
 
+from rich.style import Style
+from rich.text import Text
 
 def _make_kv(key: str, val: Any = "-", unit: str = "", val_id: Optional[str] = None, val_class: str = "kv-val") -> Horizontal:
     """Crea una riga orizzontale chiave-valore per le card Textual."""
@@ -1633,16 +1634,37 @@ class IxpView(VerticalScroll):
             yield _make_kv("Ritardo di Accodamento & Switch", val_id="ixp-delay")
 
         with Container(classes="card"):
-            yield Label("›  STRUTTURE DI PEERING OPERATORE (PEERINGDB)", classes="card-title")
-            table = DataTable(id="table-peeringdb")
-            table.zebra_stripes = True
-            table.can_focus = True
-            table.cursor_type = "row"
-            yield table
+            yield Label("", id="presence-access", classes="card-title", markup=False)
+            yield Label("", id="presence-related", markup=False)
+            yield Label("", id="presence-notes", classes="dim", markup=False)
+
+        for region, label in PRESENCE_REGIONS:
+            for kind, title in PRESENCE_TITLES.items():
+                table_id = self._presence_table(region, kind)
+                with Container(id=f"card-{table_id}", classes="card"):
+                    yield Label(f"›  {title.upper()} · {label.upper()}", classes="card-title", markup=False)
+                    yield Label("", id=f"gap-{table_id}", classes="dim", markup=False)
+                    table = DataTable(id=table_id, zebra_stripes=True, cursor_type="row")
+                    table.can_focus = True
+                    yield table
+
+    @staticmethod
+    def _presence_table(region, kind):
+        if kind == "exchange_groups":
+            return "table-peeringdb" if region == "italy" else f"table-peeringdb-{region}"
+        return f"table-presence-facilities-{region}"
 
     def on_mount(self):
-        tbl = self.query_one("#table-peeringdb", DataTable)
-        tbl.add_columns("Struttura / Hub Peering", "Città", "Paese")
+        for region, _ in PRESENCE_REGIONS:
+            exchanges = self._presence_table(region, "exchange_groups")
+            facilities = self._presence_table(region, "facility_groups")
+            self.query_one(f"#{exchanges}", DataTable).add_columns(
+                "Punto di interscambio", "Città", "Paese", "Partecipanti", "Fonti")
+            self.query_one(f"#{facilities}", DataTable).add_columns(
+                "Struttura", "Città", "Paese", "Rete", "Evidenza", "Fonti")
+            if region == "unlocated":
+                for table_id in (exchanges, facilities):
+                    self.query_one(f"#card-{table_id}").display = False
         tbl_div = self.query_one("#table-divergence", DataTable)
         tbl_div.add_columns("Target", "Indirizzo IP", "RTT Min (ms)", "Exit PoP / Metro", "Carrier Handoff / ASN")
         self._update_display(self.data)
@@ -1728,25 +1750,34 @@ class IxpView(VerticalScroll):
         delay = opt.get("switching_and_queuing_delay_ms")
         self.query_one("#ixp-delay", Label).update(f"{delay:.2f} ms" if delay is not None else "-")
 
-        tbl = self.query_one("#table-peeringdb", DataTable)
-        tbl.clear()
-        facs = ixp.get("peeringdb_facilities") or []
-        if not facs:
-            wan_asn = str((data.get("wan") or {}).get("asn") or "")
-            clean_asn = "".join(c for c in wan_asn if c.isdigit())
-            from core.ixp_analyzer import EMBEDDED_ASN_PEERING_HUBS
-            if clean_asn and int(clean_asn) in EMBEDDED_ASN_PEERING_HUBS:
-                facs = EMBEDDED_ASN_PEERING_HUBS[int(clean_asn)]
-
-        if facs:
-            for fac_item in facs:
-                tbl.add_row(
-                    str(fac_item.get("name") or "-"),
-                    str(fac_item.get("city") or "-"),
-                    str(fac_item.get("country") or "Italia")
-                )
-        else:
-            tbl.add_row("Nessuna struttura PeeringDB", "-", "-")
+        wan = data.get("wan") or {}
+        presence = presence_display(ixp)
+        self.query_one("#presence-access", Label).update(network_identity(wan, presence))
+        related = related_display(presence)
+        related_label = self.query_one("#presence-related", Label)
+        related_label.update(related)
+        related_label.display = bool(related)
+        self.query_one("#presence-notes", Label).update("\n".join(presence_notes(presence)))
+        for kind in PRESENCE_TITLES:
+            self.query_one(f"#card-{self._presence_table('unlocated', kind)}").display = False
+        for region, kind, _, rows, gap in presence_sections(presence, access_asn(wan)):
+            table_id = self._presence_table(region, kind)
+            self.query_one(f"#card-{table_id}").display = True
+            note = self.query_one(f"#gap-{table_id}", Label)
+            note.update(gap)
+            note.display = bool(gap)
+            table = self.query_one(f"#{table_id}", DataTable)
+            table.clear()
+            table.display = bool(rows)
+            for row in rows:
+                cells = exchange_row(row) if kind == "exchange_groups" else facility_row(row)
+                source_links = Text()
+                sources = {(source["name"], source["url"]) for source in row_sources(row)}
+                for name, url in sorted(sources):
+                    if source_links:
+                        source_links.append(", ")
+                    source_links.append(name, style=Style(link=url))
+                table.add_row(*(Text(cell) for cell in cells), source_links or Text("-"))
 
 
 class DevicesView(VerticalScroll):
