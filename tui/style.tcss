@@ -1,4 +1,4 @@
-/* NetProbe Pro Modern Responsive TCSS Stylesheet */
+/* NetProbe Modern Responsive TCSS Stylesheet */
 
 Screen {
     background: $background;
@@ -55,36 +55,32 @@ Button {
     background: $primary;
 }
 
-#btn-export {
-    background: $panel;
-    color: $text;
-    text-style: bold;
-}
-#btn-export:hover {
-    background: $panel-lighten-1;
-}
-
-#btn-theme {
-    background: $panel;
-    color: $primary;
-    text-style: bold;
-}
-#btn-theme:hover {
-    background: $panel-lighten-1;
-}
-
 #status-container {
     height: auto;
     margin-top: 1;
 }
 
-#status-label {
+#status-row {
+    height: auto;
+}
+
+#status-label, #status-eta {
     color: $text-muted;
     text-style: italic;
+}
+
+#status-label {
+    width: 1fr;
     height: auto;
     min-height: 1;
-    width: 100%;
-    margin-bottom: 0;
+}
+
+#status-eta {
+    display: none;
+    width: 28;
+    height: 1;
+    padding-left: 1;
+    text-align: right;
 }
 
 ProgressBar {

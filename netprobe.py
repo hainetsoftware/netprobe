@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-NetProbe Pro - Advanced LAN & Internet Intelligence Suite
+NetProbe - Advanced LAN & Internet Intelligence Suite
 Entrypoint principale: supporto sia CLI (riga di comando) che GUI (Local Web Dashboard).
 Funziona su macOS (Apple Silicon M1/M2/M3 / Intel), Windows e Linux.
 """
@@ -167,7 +167,7 @@ def export_report(data: dict, file_path: str):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="NetProbe Pro - Advanced LAN & Internet Intelligence and Estimation Suite",
+        description="NetProbe - Advanced LAN & Internet Intelligence and Estimation Suite",
         formatter_class=argparse.RawTextHelpFormatter
     )
 

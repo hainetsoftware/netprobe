@@ -1,5 +1,5 @@
 """
-Applicazione principale TUI moderna Textual per NetProbe Pro.
+Applicazione principale TUI moderna Textual per NetProbe.
 Fornisce una dashboard reattiva, resiliente al ridimensionamento e navigabile a schede.
 Supporta esecuzione asincrona non-bloccante tramite worker background thread.
 """
@@ -15,6 +15,8 @@ from core.storage import StorageManager
 from ui.menu import ManagementMenu
 from typing import Optional, Dict, Any, List, Tuple
 
+from rich.console import Group
+from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -71,9 +73,9 @@ THEME_CYCLE: List[Tuple[str, str, str]] = [
 
 
 class NetProbeTUIApp(App):
-    """Applicazione TUI moderna Textual per NetProbe Pro."""
+    """Applicazione TUI moderna Textual per NetProbe."""
 
-    TITLE = "NETPROBE PRO"
+    TITLE = "NetProbe"
     SUB_TITLE = "Advanced LAN & Internet Intelligence and Estimation Suite"
     CSS_PATH = "style.tcss"
     ENABLE_COMMAND_PALETTE = False
@@ -141,10 +143,10 @@ class NetProbeTUIApp(App):
             with Horizontal(id="action-buttons"):
                 yield Button("Completa", id="btn-full")
                 yield Button("Rapida", id="btn-quick")
-                yield Button("Export", id="btn-export")
-                yield Button("Gestione (M)", id="btn-theme")
             with Vertical(id="status-container"):
-                yield Label("Pronto. Seleziona un'azione per iniziare.", id="status-label", markup=False)
+                with Horizontal(id="status-row"):
+                    yield Label("Pronto. Seleziona un'azione per iniziare.", id="status-label", markup=False)
+                    yield Label("", id="status-eta", markup=False)
                 yield ProgressBar(id="progress-bar", total=100, show_eta=False)
         with TabbedContent(id="tabs"):
             with TabPane("› Sintesi", id="tab-dashboard"):
@@ -291,10 +293,6 @@ class NetProbeTUIApp(App):
             self.action_start_full_scan()
         elif btn_id == "btn-quick":
             self.action_start_quick_scan()
-        elif btn_id == "btn-export":
-            self.action_export_report()
-        elif btn_id == "btn-theme":
-            self.action_management()
 
     def action_start_full_scan(self):
         if self.is_scanning:
@@ -330,9 +328,13 @@ class NetProbeTUIApp(App):
         estimated_total = 8 if self._scan_quick else 40
         eta = max(0, estimated_total - int(elapsed))
         phase = self._scan_status_message or "Avvio scansione..."
+        # A Rich group retains the text's overflow settings across Textual versions.
         self.query_one("#status-label", Label).update(
-            f"[● SCANNING] Fase: {phase} ({self._scan_progress}%) | "
-            f"Tempo: {self._format_duration(elapsed)} / ETA: ~{self._format_duration(eta)}"
+            Group(Text(f"[● SCANNING] Fase: {phase} ({self._scan_progress}%)", no_wrap=True, overflow="ellipsis"))
+        )
+        timing = self.query_one("#status-eta", Label)
+        timing.update(
+            f"Tempo: {self._format_duration(elapsed):<6} / ETA: ~{self._format_duration(eta)}"
         )
 
     def _stop_scan_timer(self) -> None:
@@ -437,9 +439,10 @@ class NetProbeTUIApp(App):
         scan_type = "Rapida" if quick else "Completa"
         self._scan_status_message = f"Avvio scansione di rete {scan_type}..."
         self._scan_progress = 5
-        self.query_one("#status-label", Label).update(self._scan_status_message)
         self.query_one("#progress-bar", ProgressBar).update(progress=5)
         self._stop_scan_timer()
+        self.query_one("#status-eta", Label).display = True
+        self._update_scan_timer()
         self._scan_timer = self.set_interval(0.2, self._update_scan_timer)
 
     def _on_scan_progress(self, msg: str, pct: int):
@@ -459,8 +462,9 @@ class NetProbeTUIApp(App):
         self.query_one("#status-label", Label).update(
             f"[OK] COMPLETATO — Scansione completata in {self._format_duration(elapsed)}"
         )
+        self.query_one("#status-eta", Label).display = False
         self.query_one("#progress-bar", ProgressBar).update(progress=100)
-        self.notify("Scansione completata con successo!", title="NetProbe Pro", severity="information")
+        self.notify("Scansione completata con successo!", title=self.TITLE, severity="information")
 
     def _on_scan_error(self, err_msg: str):
         self._stop_scan_timer()
@@ -468,7 +472,8 @@ class NetProbeTUIApp(App):
         self.query_one("#btn-full", Button).disabled = False
         self.query_one("#btn-quick", Button).disabled = False
         self.query_one("#status-label", Label).update(f"[FAIL] Errore durante la scansione: {err_msg}")
-        self.notify(f"Errore scansione: {err_msg}", title="NetProbe Pro", severity="error")
+        self.query_one("#status-eta", Label).display = False
+        self.notify(f"Errore scansione: {err_msg}", title=self.TITLE, severity="error")
 
     def on_unmount(self) -> None:
         self._stop_scan_timer()

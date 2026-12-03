@@ -1,5 +1,5 @@
 """
-Interfaccia utente da riga di comando (CLI) per NetProbe Pro.
+Interfaccia utente da riga di comando (CLI) per NetProbe.
 Fornisce output a colori ANSI, tabelle Unicode, formattazione dati ad alta leggibilità
 e riepiloghi visuali delle stime di rete.
 """
@@ -52,7 +52,7 @@ class TerminalUI:
 
     def print_banner(self, system_info: Dict[str, Any]):
         """Stampa il banner di benvenuto dell'applicazione."""
-        print(f"\n{self.BOLD}NETPROBE PRO{self.RESET}")
+        print(f"\n{self.BOLD}NetProbe{self.RESET}")
         print(f"{self.DIM}Advanced LAN & Internet Intelligence and Estimation Suite{self.RESET}")
         print(f"{self.DIM}{'─' * 78}{self.RESET}")
         root_badge = f"{self.BRIGHT_RED}[ELEVATED/ROOT]{self.RESET}" if system_info.get("is_root") else f"{self.DIM}[USER MODE]{self.RESET}"

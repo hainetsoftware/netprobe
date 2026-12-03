@@ -1,5 +1,5 @@
 """
-Viste e formattatori per la TUI di NetProbe Pro.
+Viste e formattatori per la TUI di NetProbe.
 Genera le righe testuali formattate con attributi per ogni scheda:
 1. Panoramica & LAN (Hardware, Wi-Fi/Eth, DHCP/DNS, WAN, NAT, Dispositivi LAN)
 2. Mezzo Fisico (Stime, Modello Bayesiano, Hop BNG, Access Profile, BDP, MOS, Idoneità)
@@ -893,7 +893,7 @@ class DashboardView(VerticalScroll):
 
     def compose(self) -> ComposeResult:
         with Container(id="dash-empty"):
-            yield Label("›  NETPROBE PRO - PRONTO", id="empty-state-title")
+            yield Label("›  NetProbe - PRONTO", id="empty-state-title")
             yield Label("Nessuna scansione presente. Premi [› Avvia Scansione Completa] (o tasto Spazio) per avviare l'analisi.", id="empty-state-subtitle")
 
         with Container(id="dash-content"):

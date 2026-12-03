@@ -33,7 +33,7 @@ class ManagementMenu(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll():
-            yield Label('NETPROBE MANAGEMENT & CACHE CONTROL', markup=False)
+            yield Label('NetProbe MANAGEMENT & CACHE CONTROL', markup=False)
             yield Label('', id='management-status', markup=False)
             for n, text in enumerate(('Select UI Theme', 'Clean Invalids (timed-out or corrupt runs)',
                                       'Export Anonymized Dataset (JSONL)', 'Reset Telemetry Cache (keep config)',

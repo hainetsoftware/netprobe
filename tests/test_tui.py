@@ -1,5 +1,5 @@
 """
-Test per il modulo TUI (Text User Interface) di NetProbe Pro.
+Test per il modulo TUI (Text User Interface) di NetProbe.
 Verifica che tutte le viste formattino correttamente l'intero dataset diagnostico
 senza perdita di dati, errori di formattazione o eccezioni su dati reali o parziali.
 """
@@ -237,34 +237,98 @@ class TestTextualTUIApp(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tc.active, "tab-dashboard")
 
             empty_lbl = app.query_one("#empty-state-title", Label)
-            self.assertIn("PRONTO", str(empty_lbl.render()))
+            self.assertEqual(str(empty_lbl.render()), "›  NetProbe - PRONTO")
 
             btn_full = app.query_one("#btn-full", Button)
             self.assertFalse(btn_full.disabled)
 
+    async def test_export_and_management_are_available_from_the_footer(self):
+        from unittest.mock import mock_open, patch
+        from textual.widgets import Footer
+        from tui.app import NetProbeTUIApp
+        from ui.menu import ManagementMenu
+
+        app = NetProbeTUIApp(initial_data=self.eth_data, auto_scan=False)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            self.assertFalse(list(app.query("#btn-export, #btn-theme")))
+            footer_keys = {
+                key.description: key for key in app.query_one(Footer).query("FooterKey")
+            }
+
+            with patch("tui.app.open", mock_open(), create=True) as report_file:
+                await pilot.click(footer_keys["Esporta"])
+                await pilot.press("e")
+                self.assertEqual(report_file.call_count, 2)
+                self.assertTrue(report_file.call_args.args[0].startswith("netprobe_report_"))
+
+            await pilot.click(footer_keys["Gestione"])
+            self.assertIsInstance(app.screen, ManagementMenu)
+            await pilot.press("escape")
+            for key in ("m", "M"):
+                await pilot.press(key)
+                self.assertIsInstance(app.screen, ManagementMenu)
+                await pilot.press("escape")
+
     async def test_scan_timer_updates_and_stops_on_completion(self):
-        """Telemetry usa monotonic, mostra elapsed/ETA e ferma il timer a fine scansione."""
-        import time
+        """Verifica posizione, stime e visibilità dei tempi durante la scansione."""
+        from unittest.mock import patch
         from tui.app import NetProbeTUIApp
         from textual.widgets import Label
 
-        app = NetProbeTUIApp(auto_scan=False)
-        async with app.run_test(size=(100, 30)) as pilot:
-            app.scan_start_time = time.monotonic() - 12.4
-            app._on_scan_start(quick=False)
-            app._on_scan_progress("Test Banda Download", 65)
-            app._update_scan_timer()
-            status = str(app.query_one("#status-label", Label).render())
-            self.assertIn("Tempo: 00:12", status)
-            self.assertIn("ETA: ~00:28", status)
-            self.assertIn("Test Banda Download (65%)", status)
+        for size in ((100, 30), (80, 24)):
+            with self.subTest(size=size), patch("tui.app.time") as clock:
+                app = NetProbeTUIApp(auto_scan=False)
+                async with app.run_test(size=size) as pilot:
+                    status = app.query_one("#status-label", Label)
+                    timing = app.query_one("#status-eta", Label)
+                    row = app.query_one("#status-row")
+                    self.assertFalse(timing.display)
 
-            app._on_scan_success({})
-            status = str(app.query_one("#status-label", Label).render())
-            self.assertIn("COMPLETATO", status)
-            self.assertIn("[OK]", status)
-            self.assertIn("in 00:12", status)
-            self.assertIsNone(app._scan_timer)
+                    clock.monotonic.return_value = 112.4
+                    app.scan_start_time = 100
+                    app._on_scan_start(quick=False)
+                    app._on_scan_progress("Test Banda Download", 65)
+                    await pilot.pause()
+                    self.assertIn("Test Banda Download (65%)", status.render_line(0).text)
+                    self.assertEqual(timing.render_line(0).text.strip(), "Tempo: 00:12  / ETA: ~00:28")
+                    timing_region = timing.region
+                    self.assertEqual(timing_region.y, status.region.y)
+                    self.assertEqual(timing_region.right, row.region.right)
+                    self.assertEqual(row.region.height, 1)
+
+                    clock.monotonic.return_value = 161.3
+                    app._on_scan_progress("Verifica connessione e misure di rete", 90)
+                    await pilot.pause()
+                    self.assertEqual(timing.region, timing_region)
+                    self.assertEqual(timing.render_line(0).text.strip(), "Tempo: 01:01  / ETA: ~00:00")
+                    self.assertEqual(row.region.height, 1)
+                    expected_status_end = "…" if size[0] == 80 else "misure di rete (90%)"
+                    self.assertTrue(status.render_line(0).text.rstrip().endswith(expected_status_end))
+
+                    app._on_scan_success({})
+                    await pilot.pause()
+                    self.assertIn("[OK] COMPLETATO — Scansione completata in 01:01", status.render_line(0).text)
+                    self.assertFalse(timing.display)
+                    self.assertIsNone(app._scan_timer)
+
+                    app.scan_start_time = 160
+                    app._on_scan_start(quick=True)
+                    await pilot.pause()
+                    self.assertEqual(timing.render_line(0).text.strip(), "Tempo: 00:01  / ETA: ~00:07")
+                    clock.monotonic.return_value = 6160
+                    app._update_scan_timer()
+                    await pilot.pause()
+                    self.assertEqual(timing.region, timing_region)
+                    self.assertEqual(timing.render_line(0).text.strip(), "Tempo: 100:00 / ETA: ~00:00")
+                    app._on_scan_error("Test: " + "Errore di rete " * 7 + "dettaglio finale")
+                    await pilot.pause()
+                    self.assertIn("[FAIL] Errore durante la scansione: Test", status.render_line(0).text)
+                    self.assertIn("dettaglio finale", " ".join(
+                        status.render_line(line).text.strip() for line in range(status.size.height)
+                    ))
+                    self.assertFalse(timing.display)
+                    self.assertIsNone(app._scan_timer)
 
     async def test_tui_responsive_viewports_mount(self):
         """Le viste montano senza errori sia alle dimensioni minime sia widescreen."""

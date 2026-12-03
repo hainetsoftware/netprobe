@@ -1,5 +1,5 @@
 /**
- * NetProbe Pro - Frontend Logic & Live Updates
+ * NetProbe - Frontend Logic & Live Updates
  */
 
 let currentData = null;
