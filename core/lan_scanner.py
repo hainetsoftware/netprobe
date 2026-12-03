@@ -17,7 +17,7 @@ from core.platform_info import is_macos, is_linux, is_windows, run_cmd, run_cmd_
 from core.oui_data import lookup_vendor, is_placeholder_mac
 from core.router_id import identify_router, resolve_vendor
 from core.adapters import get_os_adapter
-from core.dnssec_validator import validate_dnssec_resolvers
+from core.dnssec_validator import compatible_dns_source, validate_dnssec_resolvers
 from core.validators import compute_network_and_broadcast
 from core.interfaces import is_virtual_or_secondary_interface, interface_is_eligible, local_network
 
@@ -1138,7 +1138,11 @@ class LanScanner:
             "fastest_resolver": None
         }
 
-        # 1. Benchmark System Resolver nativo (socket.getaddrinfo) in parallelo
+        source = getattr(self, "_primary_ip", None)
+        # A dnspython resolve call shares one source across all fallback resolvers.
+        benchmark_source = source if all(compatible_dns_source(source, ip) for ip in configured_resolvers) else None
+
+        # 1. Benchmark dei resolver configurati in parallelo
         durations = []
         def probe_domain(dom: str) -> Optional[float]:
             t0 = time.perf_counter()
@@ -1147,7 +1151,7 @@ class LanScanner:
                 resolver = dns.resolver.Resolver(configure=False)
                 resolver.nameservers = configured_resolvers
                 resolver.timeout = resolver.lifetime = 0.5
-                resolver.resolve(dom, 'A', source=getattr(self, '_primary_ip', None))
+                resolver.resolve(dom, 'A', source=benchmark_source)
                 return (time.perf_counter() - t0) * 1000.0
             except Exception:
                 return None
@@ -1165,8 +1169,7 @@ class LanScanner:
             })
 
         # 2. Test validazione DNSSEC con dnspython e controllo runtime di coerenza
-        dnssec_res = validate_dnssec_resolvers(configured_resolvers, timeout=0.5,
-                                             source=getattr(self, '_primary_ip', None))
+        dnssec_res = validate_dnssec_resolvers(configured_resolvers, timeout=0.5, source=source)
         results["dnssec_report"] = dnssec_res
         results["dnssec_validation_active"] = dnssec_res.get("dnssec_validation_active", False)
         results["resolvers_dnssec"] = dnssec_res.get("resolvers", [])

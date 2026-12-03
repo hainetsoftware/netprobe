@@ -7,6 +7,7 @@ con controllo di coerenza runtime su resolver pubblico validante.
 
 from typing import List, Dict, Any, Optional
 import concurrent.futures
+import ipaddress
 
 try:
     import dns.resolver
@@ -14,6 +15,19 @@ try:
     _HAS_DNSPYTHON = True
 except ImportError:
     _HAS_DNSPYTHON = False
+
+
+def compatible_dns_source(source: Optional[str], resolver: str) -> Optional[str]:
+    """Keep an explicit bind only if its address family matches the resolver."""
+    if source:
+        try:
+            source_ip = ipaddress.ip_address(source.split("%", 1)[0])
+            resolver_ip = ipaddress.ip_address(resolver.split("%", 1)[0])
+            if source_ip.version == resolver_ip.version:
+                return source
+        except ValueError:
+            pass
+    return None
 
 
 def validate_dnssec_resolvers(
@@ -49,13 +63,14 @@ def validate_dnssec_resolvers(
             rc.timeout = timeout
             rc.lifetime = timeout
             rc.set_flags(dns.flags.RD | dns.flags.AD)
+            bind_source = compatible_dns_source(source, c_ip)
 
             # Il controllo deve risolvere la zona valida
-            rc.resolve(good_zone, "A", **({'source': source} if source else {}))
+            rc.resolve(good_zone, "A", source=bind_source)
 
             # E DEVE fallire (SERVFAIL / NoNameservers) sulla zona corrotta
             try:
-                rc.resolve(broken_zone, "A", **({'source': source} if source else {}))
+                rc.resolve(broken_zone, "A", source=bind_source)
             except (dns.resolver.NoNameservers, dns.resolver.NXDOMAIN, dns.resolver.LifetimeTimeout):
                 control_ok = True
                 control_tested_server = c_ip
@@ -74,7 +89,7 @@ def validate_dnssec_resolvers(
                 rc.timeout = timeout
                 rc.lifetime = timeout
                 try:
-                    rc.resolve(fallback_broken_zone, "A", **({'source': source} if source else {}))
+                    rc.resolve(fallback_broken_zone, "A", source=compatible_dns_source(source, c_ip))
                 except (dns.resolver.NoNameservers, dns.resolver.NXDOMAIN, dns.resolver.LifetimeTimeout):
                     control_ok = True
                     broken_zone = fallback_broken_zone
@@ -90,12 +105,13 @@ def validate_dnssec_resolvers(
         r.timeout = eff_timeout
         r.lifetime = eff_timeout
         r.set_flags(dns.flags.RD | dns.flags.AD)
+        bind_source = compatible_dns_source(source, ip)
 
         good_resolved = False
         ad_flag = False
         good_ans_ips = []
         try:
-            ans = r.resolve(good_zone, "A", **({'source': source} if source else {}))
+            ans = r.resolve(good_zone, "A", source=bind_source)
             good_resolved = True
             if ans.response and hasattr(ans.response, "flags"):
                 ad_flag = bool(ans.response.flags & dns.flags.AD)
@@ -107,7 +123,7 @@ def validate_dnssec_resolvers(
         broken_resolved = False
         broken_ans_ips = []
         try:
-            ans_b = r.resolve(broken_zone, "A", **({'source': source} if source else {}))
+            ans_b = r.resolve(broken_zone, "A", source=bind_source)
             broken_resolved = True
             broken_ans_ips = [rr.address for rr in ans_b if hasattr(rr, "address")]
         except (dns.resolver.NoNameservers, dns.resolver.NXDOMAIN, dns.resolver.LifetimeTimeout):
@@ -118,7 +134,7 @@ def validate_dnssec_resolvers(
         # Se broken_zone primaria non ha generato blocco né risposta, tenta fallback_broken_zone
         if not broken_blocked and not broken_resolved:
             try:
-                ans_b = r.resolve(fallback_broken_zone, "A", **({'source': source} if source else {}))
+                ans_b = r.resolve(fallback_broken_zone, "A", source=bind_source)
                 broken_resolved = True
                 broken_ans_ips = [rr.address for rr in ans_b if hasattr(rr, "address")]
             except (dns.resolver.NoNameservers, dns.resolver.NXDOMAIN, dns.resolver.LifetimeTimeout):

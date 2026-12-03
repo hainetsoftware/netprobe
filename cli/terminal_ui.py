@@ -392,7 +392,7 @@ class TerminalUI:
         if (not dl_valid or not ul_valid) and speed_errors:
             err_summaries = []
             for err in speed_errors[:3]:
-                phase = err.get("phase", "stream")
+                phase = err.get("direction") or err.get("phase") or "stream"
                 status = err.get("status")
                 msg = err.get("error") or err.get("reason") or "errore"
                 if status:
@@ -408,7 +408,7 @@ class TerminalUI:
             ceil_warn = f" {self.YELLOW}[WARN] (>50% ceiling interprete){self.RESET}" if speed.get("ceiling_warning") else ""
             self.print_kv("Calibrazione Limite Tool (Loopback)", f"{ceil_mbps} Mbps{ceil_warn}")
         if speed.get("servers_used"):
-            agree_str = " (concordanti)" if speed.get("endpoints_agreement") is True else (" (discordanti)" if speed.get("endpoints_agreement") is False else "")
+            agree_str = " (concordanti in download)" if speed.get("endpoints_agreement") is True else (" (discordanti in download)" if speed.get("endpoints_agreement") is False else "")
             self.print_kv("Server Speedtest Utilizzati", f"{', '.join(speed['servers_used'])}{agree_str}")
         if speed.get("other_process_bytes") is not None:
             other_kb = speed["other_process_bytes"] / 1024

@@ -218,63 +218,62 @@ def recompute_bufferbloat(perf_data: Dict[str, Any]) -> Dict[str, Any]:
     return bb
 
 
+_MIN_VALID_PAYLOAD_BYTES = 2 * 1024 * 1024
+
+
+def _valid_download(result: Dict[str, Any]) -> bool:
+    return bool(result.get("valid", True)
+                and result.get("total_bytes", 0) >= _MIN_VALID_PAYLOAD_BYTES
+                and (result.get("sustained_mbps") or 0) > 0)
+
+
 def recompute_speed_agreement_and_limit(speed_data: Dict[str, Any]) -> Dict[str, Any]:
     """
     Ricalcola endpoints_agreement e probable_limit confrontando lo steady-state
-    (90° percentile dopo scarto ramp-up 25%) tra i server utilizzati.
+    tra i server di download utilizzati.
     Per test a server singolo, imposta probable_limit = 'indeterminato'.
     """
     sp = dict(speed_data or {})
-    servers_used = sp.get("servers_used") or []
+    download_servers = sp.get("download_servers", sp.get("servers_used")) or []
     server_details = sp.get("server_details") or {}
     dl_samples = sp.get("download_samples") or []
     dl_sust = sp.get("download_mbps")
     dl_peak = sp.get("download_peak_mbps")
     tool_ceiling = sp.get("tool_ceiling_mbps")
 
+    sp["endpoints_agreement"] = None
+    sp["probable_limit"] = "indeterminato"
     if sp.get("valid") is False or dl_sust is None:
         sp["steady_state_download_mbps"] = None
-        sp["endpoints_agreement"] = None
-        sp["probable_limit"] = "indeterminato"
         return sp
 
-    steady = compute_steady_state(dl_samples, dl_sust, dl_peak)
-    sp["steady_state_download_mbps"] = steady
-
-    if len(servers_used) < 2 or not server_details.get("proof.ovh.net"):
-        sp["endpoints_agreement"] = None
-        sp["probable_limit"] = "indeterminato"
-        return sp
-
-    cf_info = server_details.get("speed.cloudflare.com") or {}
-    ovh_info = server_details.get("proof.ovh.net") or {}
-
-    cf_steady = compute_steady_state(
+    primary = (server_details.get(download_servers[0]) or {}) if download_servers else {}
+    steady = compute_steady_state(
         dl_samples,
-        cf_info.get("download_sustained_mbps") or dl_sust,
-        cf_info.get("download_peak_mbps") or dl_peak
+        primary.get("download_sustained_mbps", dl_sust),
+        primary.get("download_peak_mbps", dl_peak),
     )
-    ovh_steady = compute_steady_state(
-        ovh_info.get("samples"),
-        ovh_info.get("download_sustained_mbps"),
-        ovh_info.get("download_peak_mbps")
+    sp["steady_state_download_mbps"] = steady
+    if len(download_servers) != 2 or download_servers[0] == download_servers[1]:
+        return sp
+
+    secondary = server_details.get(download_servers[1]) or {}
+    if (primary.get("valid") is False or secondary.get("valid") is False
+            or not (primary or dl_samples)):
+        return sp
+    secondary_steady = compute_steady_state(
+        secondary.get("samples"),
+        secondary.get("download_sustained_mbps"),
+        secondary.get("download_peak_mbps"),
     )
-
-    if cf_steady and ovh_steady:
-        diff = abs(cf_steady - ovh_steady) / max(cf_steady, ovh_steady)
-        agree = bool(diff <= 0.10)
-    else:
-        agree = None
-
+    if not (steady and steady > 0 and secondary_steady and secondary_steady > 0):
+        return sp
+    agree = abs(steady - secondary_steady) / max(steady, secondary_steady) <= 0.10
     sp["endpoints_agreement"] = agree
-    if tool_ceiling and dl_sust and (dl_sust > 0.5 * tool_ceiling):
+    if tool_ceiling and dl_sust > 0.5 * tool_ceiling:
         sp["probable_limit"] = "strumento"
-    elif agree is True:
-        sp["probable_limit"] = "linea"
-    elif agree is False:
-        sp["probable_limit"] = "server"
     else:
-        sp["probable_limit"] = "indeterminato"
+        sp["probable_limit"] = "linea" if agree else "server"
 
     return sp
 
@@ -410,7 +409,8 @@ class PerformanceTester:
             "upload_samples": [],
             "tool_ceiling_mbps": None,
             "ceiling_warning": False,
-            "servers_used": ["speed.cloudflare.com"],
+            "servers_used": [],
+            "download_servers": [],
             "server_details": {},
             "endpoints_agreement": None,
             "headline_rule": None,
@@ -464,17 +464,11 @@ class PerformanceTester:
                 if progress_cb:
                     progress_cb("Verifica pre-flight latenza e selezione endpoint...", 32)
                 primary_ep, secondary_ep = self.select_best_endpoints(timeout_s=0.4)
-                self.speed_host = primary_ep["host"]
-                self.speed_port = primary_ep["port"]
-                self.speed_scheme = primary_ep["scheme"]
-                self.speed_path = primary_ep.get("path", "/__down?bytes=5000000")
-                self.speed_is_dynamic = primary_ep.get("is_dynamic", False)
-                self.speed_endpoint_name = primary_ep.get("name", self.speed_host)
-            else:
-                self.speed_endpoint_name = getattr(self, "speed_endpoint_name", self.speed_host)
 
+            main_server = primary_ep["host"] if primary_ep else custom_host
+            endpoint_name = (primary_ep or {}).get("name", main_server)
             if progress_cb:
-                progress_cb(f"Esecuzione test Download streaming ({self.speed_endpoint_name})...", 35)
+                progress_cb(f"Esecuzione test Download streaming ({endpoint_name})...", 35)
 
             # Test Download con pinger sul target allineato
             loaded_target_host = best_target_data.get("host") or "1.1.1.1"
@@ -484,52 +478,42 @@ class PerformanceTester:
                 workers=4,
                 idle_rtt=primary_rtt,
                 ping_host=loaded_target_host,
+                endpoint=primary_ep,
                 live_cb=(lambda t, m: progress_cb('Download', 35 + int(t / stream_dur * 30), live={'dir': 'down', 'mbps': m}) if progress_cb else None)
             )
 
             # Verifica secondo endpoint indipendente ad alta capacità per verifica incrociata
+            dl_valid = _valid_download(dl_res)
             sec_data = None
-            if not is_custom and dl_res.get("valid"):
+            if dl_valid and secondary_ep and secondary_ep["host"] != main_server:
                 sec_data = self._measure_secondary_endpoint(endpoint=secondary_ep)
-            main_server = getattr(self, "speed_host", self.SPEED_HOST)
-            servers_used = [main_server]
+            download_servers = [main_server]
             server_details = {
                 main_server: {
                     "download_sustained_mbps": dl_res.get("sustained_mbps"),
-                    "download_peak_mbps": dl_res.get("peak_mbps")
+                    "download_peak_mbps": dl_res.get("peak_mbps"),
+                    "valid": dl_valid,
                 }
             }
-            endpoints_agree = None
-            dl_mbps = dl_res.get("sustained_mbps")
             headline_rule = "Massimo tra server validati"
-            headline_dl = dl_mbps
-
-            cf_steady = compute_steady_state(dl_res.get("samples"), dl_res.get("sustained_mbps"), dl_res.get("peak_mbps"))
-            if sec_data and dl_mbps:
-                sec_host = sec_data.get("server", "secondary_endpoint")
-                servers_used.append(sec_host)
-                sec_sust = sec_data.get("sustained_mbps")
-                sec_peak = sec_data.get("peak_mbps")
+            headline_dl = dl_res.get("sustained_mbps") if dl_valid else None
+            headline_server = main_server
+            secondary_bytes = (sec_data or {}).get("total_bytes", 0)
+            secondary_duration = (sec_data or {}).get("duration_s", 0.0)
+            sec_host = (sec_data or {}).get("server")
+            if sec_host and sec_host != main_server:
+                download_servers.append(sec_host)
                 server_details[sec_host] = {
-                    "download_sustained_mbps": sec_sust,
-                    "download_peak_mbps": sec_peak
+                    "download_sustained_mbps": sec_data.get("sustained_mbps"),
+                    "download_peak_mbps": sec_data.get("peak_mbps"),
+                    "samples": sec_data.get("samples"),
+                    "valid": _valid_download(sec_data),
+                    "bytes": secondary_bytes,
+                    "duration_s": secondary_duration,
                 }
-                sec_steady = compute_steady_state(sec_data.get("samples"), sec_sust, sec_peak)
-                if cf_steady and sec_steady:
-                    diff = abs(cf_steady - sec_steady) / max(cf_steady, sec_steady)
-                else:
-                    diff = abs(dl_mbps - sec_sust) / max(dl_mbps, sec_sust)
-                endpoints_agree = bool(diff <= 0.10)  # Concordanti se steady-state entro 10%
-                if sec_sust and sec_sust > headline_dl:
-                    headline_dl = sec_sust
-
-            probable_limit = "indeterminato" if len(servers_used) < 2 else "linea"
-            if tool_ceiling and headline_dl and (headline_dl > (0.5 * tool_ceiling)):
-                probable_limit = "strumento"
-            elif endpoints_agree is False:
-                probable_limit = "server"
-            elif endpoints_agree is True:
-                probable_limit = "linea"
+                if server_details[sec_host]["valid"] and sec_data["sustained_mbps"] > headline_dl:
+                    headline_dl = sec_data["sustained_mbps"]
+                    headline_server = sec_host
 
             if progress_cb:
                 progress_cb("Esecuzione test Upload streaming continuo...", 70)
@@ -542,13 +526,15 @@ class PerformanceTester:
                 ping_host=loaded_target_host,
                 live_cb=(lambda t, m: progress_cb('Upload', 70 + int(t / stream_dur * 25), live={'dir': 'up', 'mbps': m}) if progress_cb else None)
             )
+            upload_server = ul_res.get("server", custom_host)
 
             # Contatori psutil post-test per stima accounting traffico
             other_bytes = None
             other_pct = None
             traffic_acc = None
-            total_tool_bytes = dl_res["total_bytes"] + ul_res["total_bytes"]
-            total_dur = round(dl_res["duration_s"] + ul_res["duration_s"], 2)
+            total_tool_bytes = dl_res["total_bytes"] + ul_res["total_bytes"] + secondary_bytes
+            download_duration = round(dl_res["duration_s"] + secondary_duration, 2)
+            total_dur = round(download_duration + ul_res["duration_s"], 2)
             if _HAS_PSUTIL and p_counters_before:
                 try:
                     p_counters_after = psutil.net_io_counters()
@@ -567,25 +553,25 @@ class PerformanceTester:
                     pass
 
             # Validazione soglia minima payload (2 MB = 2 * 1024 * 1024 bytes per direzione)
-            # Validazione soglia minima payload (2 MB = 2 * 1024 * 1024 bytes per direzione)
-            MIN_VALID_PAYLOAD_BYTES = 2 * 1024 * 1024
             dl_bytes = dl_res["total_bytes"] if dl_res else 0
             ul_bytes = ul_res["total_bytes"] if ul_res else 0
-            dl_valid = bool(dl_res and dl_bytes >= MIN_VALID_PAYLOAD_BYTES and (dl_res.get("sustained_mbps") or 0) > 0)
-            ul_valid = bool(ul_res and ul_res.get("valid", True) and ul_bytes >= MIN_VALID_PAYLOAD_BYTES and (ul_res.get("sustained_mbps") or 0) > 0)
+            ul_valid = bool(ul_res and ul_res.get("valid", True) and ul_bytes >= _MIN_VALID_PAYLOAD_BYTES and (ul_res.get("sustained_mbps") or 0) > 0)
             speed_valid = dl_valid and ul_valid
 
             dl_reason = None
             if not dl_valid:
-                dl_mb = dl_bytes / (1024 * 1024)
-                dl_reason = f"Download insufficiente (< 2 MB trasferiti: {dl_mb:.1f} MB)"
+                if dl_bytes < _MIN_VALID_PAYLOAD_BYTES:
+                    dl_mb = dl_bytes / (1024 * 1024)
+                    dl_reason = f"Download insufficiente (< 2 MB trasferiti: {dl_mb:.1f} MB)"
+                else:
+                    dl_reason = "Download non valido (campioni o endpoint non validi)"
                 headline_dl = None
                 dl_loaded_rtt = None
 
             ul_reason = None
             if not ul_valid:
                 ul_mb = ul_bytes / (1024 * 1024)
-                if ul_bytes < MIN_VALID_PAYLOAD_BYTES:
+                if ul_bytes < _MIN_VALID_PAYLOAD_BYTES:
                     ul_reason = f"Upload insufficiente (< 2 MB trasferiti: {ul_mb:.1f} MB)"
                 else:
                     ul_reason = "Upload non valido (campioni o endpoint non validi)"
@@ -600,8 +586,6 @@ class PerformanceTester:
             recorded_errors = (dl_res.get("errors") or []) + (ul_res.get("errors") or [])
 
             if not speed_valid:
-                endpoints_agree = None
-                probable_limit = "indeterminato"
                 traffic_acc = None
                 other_bytes = None
                 other_pct = None
@@ -615,9 +599,10 @@ class PerformanceTester:
                 "errors": recorded_errors,
 
                 "download": {
+                    "server": main_server,
                     "valid": dl_valid,
                     "invalid_reason": dl_reason,
-                    "mbps": headline_dl if dl_valid else None,
+                    "mbps": dl_res["sustained_mbps"] if dl_valid else None,
                     "peak_mbps": dl_res["peak_mbps"] if dl_valid else None,
                     "stability_pct": dl_res["stability_pct"] if dl_valid else None,
                     "bytes": dl_bytes,
@@ -625,6 +610,7 @@ class PerformanceTester:
                     "samples": dl_res["samples"] if dl_valid else []
                 },
                 "upload": {
+                    "server": upload_server,
                     "valid": ul_valid,
                     "invalid_reason": ul_reason,
                     "mbps": ul_res["sustained_mbps"] if ul_valid else None,
@@ -636,10 +622,10 @@ class PerformanceTester:
                 },
 
                 "download_mbps": headline_dl if dl_valid else None,
-                "download_peak_mbps": dl_res["peak_mbps"] if dl_valid else None,
-                "download_stability_pct": dl_res["stability_pct"] if dl_valid else None,
-                "bytes_downloaded": dl_bytes,
-                "download_duration_s": dl_res["duration_s"] if dl_res else 0.0,
+                "download_peak_mbps": server_details[headline_server]["download_peak_mbps"] if dl_valid else None,
+                "download_stability_pct": dl_res["stability_pct"] if dl_valid and headline_server == main_server else None,
+                "bytes_downloaded": dl_bytes + secondary_bytes,
+                "download_duration_s": download_duration,
                 "download_samples": dl_res["samples"] if dl_valid else [],
 
                 "upload_mbps": ul_res["sustained_mbps"] if ul_valid else None,
@@ -654,15 +640,16 @@ class PerformanceTester:
 
                 "tool_ceiling_mbps": tool_ceiling,
                 "ceiling_warning": ceiling_warn if speed_valid else False,
-                "servers_used": servers_used,
+                "servers_used": list(dict.fromkeys(download_servers + [upload_server])),
+                "download_servers": download_servers,
                 "server_details": server_details,
-                "endpoints_agreement": endpoints_agree,
                 "headline_rule": headline_rule if dl_valid else None,
-                "probable_limit": probable_limit,
+                "headline_download_server": headline_server if dl_valid else None,
                 "traffic_accounting": traffic_acc,
                 "other_process_bytes": other_bytes,
                 "other_process_pct": other_pct
             })
+            speed_result = recompute_speed_agreement_and_limit(speed_result)
 
             # Calcola Bufferbloat (bidirezionale o per direzione se disponibile)
             dl_delta = max(0.0, round(dl_loaded_rtt - primary_rtt, 2)) if (dl_valid and dl_loaded_rtt is not None and primary_rtt is not None) else None
@@ -1009,7 +996,8 @@ class PerformanceTester:
         }
 
     def _run_stream(self, direction: str, duration: float, workers: int, warmup: float,
-                    idle_rtt: float, ping_host: str = "1.1.1.1", live_cb=None) -> Tuple[Dict[str, Any], float]:
+                    idle_rtt: float, ping_host: str = "1.1.1.1", live_cb=None,
+                    endpoint: Optional[Dict[str, Any]] = None) -> Tuple[Dict[str, Any], float]:
         if direction == "up":
             return self.measure_upload_stream(duration, workers, idle_rtt, ping_host, live_cb)
         import http.client
@@ -1021,11 +1009,12 @@ class PerformanceTester:
         stream_errors = []
         ctx = ssl.create_default_context()
         CH = 128 * 1024
+        endpoint = endpoint or {}
+        host = endpoint.get("host", self.speed_host)
+        port = endpoint.get("port", self.speed_port)
+        scheme = endpoint.get("scheme", self.speed_scheme)
 
         def connect():
-            host = getattr(self, "speed_host", self.SPEED_HOST)
-            port = getattr(self, "speed_port", 443)
-            scheme = getattr(self, "speed_scheme", "https")
             if scheme == "http":
                 conn = http.client.HTTPConnection(host, port, timeout=5)
             else:
@@ -1036,8 +1025,8 @@ class PerformanceTester:
         def download_worker():
             buf = bytearray(CH)
             req_size = 5_000_000
-            path_tmpl = getattr(self, "speed_path", "/__down?bytes=5000000")
-            is_dynamic = getattr(self, "speed_is_dynamic", True)
+            path_tmpl = endpoint.get("path", getattr(self, "speed_path", "/__down?bytes=5000000"))
+            is_dynamic = endpoint.get("is_dynamic", getattr(self, "speed_is_dynamic", True))
             conn = None
             while not stop_event.is_set():
                 if conn is None:
@@ -1154,12 +1143,13 @@ class PerformanceTester:
         stats = self._summarize_stream(series, warmup, series[-1][0])
         loaded = round(statistics.median(loaded_rtts), 2) if loaded_rtts else None
         stats.update({"total_bytes": series[-1][1], "duration_s": round(series[-1][0], 2), "errors": list(stream_errors)})
+        stats["valid"] = _valid_download(stats)
         return stats, loaded
 
-    def measure_download_stream(self, duration: float = 8.0, workers: int = 4, idle_rtt: float = 15.0, ping_host: str = "1.1.1.1", live_cb=None):
+    def measure_download_stream(self, duration: float = 8.0, workers: int = 4, idle_rtt: float = 15.0, ping_host: str = "1.1.1.1", live_cb=None, endpoint=None):
         """Download a tempo controllato, connessioni persistenti, warm-up 1.5 s scartato."""
         warm = getattr(self, "warmup_duration", 1.5)
-        return self._run_stream("down", duration, workers, warm, idle_rtt, ping_host=ping_host, live_cb=live_cb)
+        return self._run_stream("down", duration, workers, warm, idle_rtt, ping_host=ping_host, live_cb=live_cb, endpoint=endpoint)
 
     @staticmethod
     def _upload_workers(download_mbps=None, link_speed_mbps=None):
@@ -1381,7 +1371,7 @@ class PerformanceTester:
             if write_timeout is not None:
                 errors.append(write_timeout)
             errors.extend(response_timeouts)
-        stats.update(total_bytes=series[-1][1], duration_s=round(series[-1][0], 2),
+        stats.update(total_bytes=series[-1][1], duration_s=round(series[-1][0], 2), server=self.speed_host,
                      errors=errors, valid=valid,
                      invalid_reason=None if valid else "Upload payload or endpoint validation insufficient",
                      workers=worker_count, chunk_size=chunk_size, post_body_size=post_body_size,
@@ -1487,10 +1477,13 @@ class PerformanceTester:
                         tail = samples[idx:] if idx < len(samples) else samples
                         st = sorted(tail)
                         p90_idx = min(int(len(st) * 0.90), len(st) - 1)
-                        peak = round(float(st[p90_idx]), 2)
+                        peak = max(sustained, round(float(st[p90_idx]), 2))
                     else:
                         peak = sustained
-                    return {"sustained_mbps": sustained, "peak_mbps": peak, "samples": samples, "server": server_host}
+                    return {
+                        "sustained_mbps": sustained, "peak_mbps": peak, "samples": samples,
+                        "server": server_host, "total_bytes": total, "duration_s": round(dt, 2),
+                    }
         except Exception:
             pass
         return None
