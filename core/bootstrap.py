@@ -1,4 +1,6 @@
 """Standard-library-only runtime dependency provisioning before application imports."""
+from core.i18n import t
+
 import importlib.util
 from importlib import metadata
 import re
@@ -46,7 +48,7 @@ def _run(command):
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=60)
         if result.returncode:
-            print('[NetProbe] ' + (result.stderr or result.stdout or 'Comando fallito')[-1600:].strip(), file=sys.stderr)
+            print('[NetProbe] ' + (result.stderr or result.stdout or t('Comando fallito'))[-1600:].strip(), file=sys.stderr)
         return result.returncode == 0, (result.stderr or '')
     except (OSError, subprocess.SubprocessError) as error:
         print('[NetProbe] ' + str(error), file=sys.stderr)
@@ -55,7 +57,7 @@ def _run(command):
 
 def _manual_help(packages):
     names = [package.split('>=')[0].split('==')[0] for package in packages]
-    print('[NetProbe] Installazione automatica non riuscita. Comandi suggeriti:', file=sys.stderr)
+    print(t('[NetProbe] Installazione automatica non riuscita. Comandi suggeriti:'), file=sys.stderr)
     if platform.system() == 'Windows':
         commands = ['py -m pip install ' + ' '.join(names)]
     elif platform.system() == 'Darwin':
@@ -75,16 +77,16 @@ def ensure_dependencies():
     packages = missing_packages()
     if not packages:
         return
-    print('[NetProbe] Configurazione iniziale: rilevate dipendenze mancanti.', file=sys.stderr)
-    print('[NetProbe] Pacchetti richiesti: ' + ', '.join(packages), file=sys.stderr)
-    print('[NetProbe] Tentativo di installazione automatica tramite pip...', file=sys.stderr)
+    print(t('[NetProbe] Configurazione iniziale: rilevate dipendenze mancanti.'), file=sys.stderr)
+    print(t('[NetProbe] Pacchetti richiesti: ') + ', '.join(packages), file=sys.stderr)
+    print(t('[NetProbe] Tentativo di installazione automatica tramite pip...'), file=sys.stderr)
     in_venv = sys.prefix != sys.base_prefix
     command = [sys.executable, '-m', 'pip', 'install', '--quiet']
     if not in_venv:
         command.append('--user')
     success, error = _run(command + packages)
     if not success and ('No module named pip' in error or 'No module named' in error and 'pip' in error):
-        print('[NetProbe] pip assente: inizializzazione tramite ensurepip...', file=sys.stderr)
+        print(t('[NetProbe] pip assente: inizializzazione tramite ensurepip...'), file=sys.stderr)
         provisioned, _ = _run([sys.executable, '-m', 'ensurepip', '--default-pip'] + ([] if in_venv else ['--user']))
         if provisioned:
             success, error = _run(command + packages)
@@ -95,28 +97,28 @@ def ensure_dependencies():
         if site.ENABLE_USER_SITE:
             site.addsitedir(site.getusersitepackages())
         if not missing_packages():
-            print('[NetProbe] Dipendenze installate. Avvio diagnostica.', file=sys.stderr)
+            print(t('[NetProbe] Dipendenze installate. Avvio diagnostica.'), file=sys.stderr)
             return
     # A private user venv is the PEP 668-safe fallback. Never mutate system Python.
     if not os.environ.get('NETPROBE_BOOTSTRAPPED'):
         from core.storage import data_directory
         env_dir = data_directory() / 'runtime-venv'
-        print('[NetProbe] Tentativo tramite ambiente virtuale utente: ' + str(env_dir), file=sys.stderr)
+        print(t('[NetProbe] Tentativo tramite ambiente virtuale utente: ') + str(env_dir), file=sys.stderr)
         try:
             env_dir.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             created, _ = _run([sys.executable, '-m', 'venv', str(env_dir)])
         except OSError as error:
-            print('[NetProbe] Ambiente utente non disponibile: ' + str(error), file=sys.stderr)
+            print(t('[NetProbe] Ambiente utente non disponibile: ') + str(error), file=sys.stderr)
             created = False
         executable = env_dir / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
         if created:
             installed, _ = _run([str(executable), '-m', 'pip', 'install', '--quiet', *REQUIRED.values()])
             if installed:
                 environment = dict(os.environ, NETPROBE_BOOTSTRAPPED='1')
-                print('[NetProbe] Riavvio con le dipendenze nell’ambiente utente.', file=sys.stderr)
+                print(t('[NetProbe] Riavvio con le dipendenze nell’ambiente utente.'), file=sys.stderr)
                 try:
                     os.execve(str(executable), [str(executable), *sys.argv], environment)
                 except OSError as error:
-                    print('[NetProbe] Riavvio fallito: ' + str(error), file=sys.stderr)
+                    print(t('[NetProbe] Riavvio fallito: ') + str(error), file=sys.stderr)
     _manual_help(packages)
     raise SystemExit(1)

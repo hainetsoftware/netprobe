@@ -9,6 +9,17 @@ from tui.app import NetProbeTUIApp
 from ui.menu import ManagementMenu
 
 
+from core.i18n import set_language
+
+
+def setUpModule():
+    set_language('en')
+
+
+def tearDownModule():
+    set_language()
+
+
 class ManagementTests(unittest.IsolatedAsyncioTestCase):
     async def test_open_db_lowercase_uppercase_and_button(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -19,11 +30,11 @@ class ManagementTests(unittest.IsolatedAsyncioTestCase):
                     await pilot.press('m', 'o', 'O')
                     await pilot.click('#manage-open-db')
                     self.assertEqual(opener.call_count, 3)
-                    self.assertIn('Cartella aperta nel file manager.',
+                    self.assertIn('Directory opened in the file manager.',
                                   str(app.screen.query_one('#management-message', Label).render()))
                     opener.return_value = False
                     await pilot.press('o')
-                    self.assertIn('Impossibile aprire',
+                    self.assertIn('Could not open',
                                   str(app.screen.query_one('#management-message', Label).render()))
 
     async def test_open_menu_refreshes_live_clean_and_congested_counts(self):

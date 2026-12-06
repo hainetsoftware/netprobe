@@ -14,6 +14,8 @@ Funzionalità:
 - Classificazione Public IXP Peering vs Direct PNI (Private Network Interconnect)
 """
 
+from core.i18n import t
+
 import math
 import os
 import sys
@@ -1721,7 +1723,7 @@ class IXPAnalyzer:
         if (full_scan or not anycast_colo) and (
                 anycast_colo or wan_data.get("asn") or wan_data.get("public_ipv4") or wan_data.get("probe_anycast")):
             if progress_cb:
-                progress_cb("Verifica PoP Anycast Edge CDN (Cloudflare, Fastly, AWS)...", 10)
+                progress_cb(t('Verifica PoP Anycast Edge CDN (Cloudflare, Fastly, AWS)...'), 10)
             if not is_test_env:
                 multi_cdn = probe_multi_cdn_pops(timeout_s=1.5)
             anycast_colo = (anycast_colo or multi_cdn.get("verified_metro_code")
@@ -1736,14 +1738,14 @@ class IXPAnalyzer:
         multi_target_analysis = {}
         if full_scan and not is_test_env:
             if progress_cb:
-                progress_cb("Esecuzione traceroute multi-target paralleli (Cloudflare, Google, AWS, IXP)...", 15)
+                progress_cb(t('Esecuzione traceroute multi-target paralleli (Cloudflare, Google, AWS, IXP)...'), 15)
             multi_target_analysis = self.probe_parallel_targets(
                 timeout_s=8.0 if is_windows() else 12.0,
                 verified_metro_code=multi_cdn.get("verified_metro_code"))
 
         # 3. Access Profile Primary Traceroute
         if progress_cb:
-            progress_cb("Esecuzione traceroute multi-probe per profilo di accesso...", 20)
+            progress_cb(t('Esecuzione traceroute multi-probe per profilo di accesso...'), 20)
 
         max_hops = 3 if is_test_env else 12
         probes = 1 if is_test_env else 8
@@ -1796,7 +1798,7 @@ class IXPAnalyzer:
         peeringdb_info = {}
         if asn_int:
             if progress_cb:
-                progress_cb(f"Verifica fonti di presenza IXP, strutture e PoP per AS{asn_int}...", 35)
+                progress_cb(t('Verifica fonti di presenza IXP, strutture e PoP per AS{0}...', asn_int), 35)
             peeringdb_info = self.get_peeringdb_for_asn(asn_int)
             if (not peeringdb_info or "PeeringDB (adesioni IXP)" in
                     peeringdb_info.get("network_presence", {}).get("unavailable", [])):
@@ -2434,7 +2436,7 @@ class IXPAnalyzer:
             if remaining < 2.0:
                 break
             if progress_cb:
-                progress_cb(f"Burst probing su Hop 2 BNG ({ip})...", 25)
+                progress_cb(t('Burst probing su Hop 2 BNG ({0})...', ip), 25)
             times, sent = self._ping_burst(ip, self.HOP2_BURST_COUNT, min(8.0, remaining))
             if len(times) < self.HOP2_MIN_SAMPLES:
                 metrics["skipped_hops"].append(ip)  # non responsivo all'echo diretto

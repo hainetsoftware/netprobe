@@ -91,6 +91,12 @@ cd netprobe
 
 ---
 
+## Lingua dell'interfaccia
+
+All'avvio NetProbe sceglie italiano o inglese per TUI, CLI, dashboard web e report HTML. Usa il primo valore non vuoto tra `LC_ALL`, `LC_MESSAGES` e `LANG`. Se nessuno è impostato, usa la locale dei messaggi di Python (`LC_CTYPE` sulle piattaforme senza `LC_MESSAGES`). Se il valore resta neutro o assente, su macOS consulta `AppleLanguages` e poi `AppleLocale`, mentre su Windows consulta la locale utente e poi la lingua dell'interfaccia utente. Su Linux non ci sono ulteriori fonti.
+
+Sono riconosciute le varianti regionali e con codifica, ad esempio `it-IT`, `it_CH.UTF-8`, `en-US` ed `en_GB`. Una locale di processo esplicita come `C`, `POSIX` o una lingua non supportata seleziona l'inglese. L'inglese è anche il ripiego quando nessuna fonte fornisce una lingua disponibile. Il browser usa la lingua della sessione NetProbe, che rimane incorporata nei report HTML aperti offline.
+
 ## Suite di Test
 
 NetProbe include una suite automatizzata con **136 test unitari** che verificano la classificazione su catture reali (`tests/fixtures/`) e la compatibilità multipiattaforma.
@@ -165,6 +171,12 @@ cd netprobe
 ```
 
 ---
+
+## Interface language
+
+At startup NetProbe selects Italian or English for the TUI, CLI, web dashboard and HTML reports. It uses the first non-empty value of `LC_ALL`, `LC_MESSAGES` and `LANG`, in that order. If these are unset, it checks Python's message locale (`LC_CTYPE` on platforms without `LC_MESSAGES`). If that is unset or neutral, macOS checks `AppleLanguages` and then `AppleLocale`, and Windows checks the user locale and then the user interface language. Linux has no further lookup.
+
+Regional variants and encoding suffixes are recognized, including `it-IT`, `it_CH.UTF-8`, `en-US` and `en_GB`. An explicit `C`, `POSIX` or unsupported locale selects English. English also applies when no available source supplies a language. Web views use the NetProbe session's language even if the browser prefers a different language. Standalone HTML reports retain the session language when opened offline.
 
 ## Testing
 

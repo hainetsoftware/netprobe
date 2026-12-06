@@ -12,6 +12,17 @@ from core.platform_info import get_system_summary
 from core.system_info import format_system_header, get_pretty_os_info
 
 
+from core.i18n import set_language
+
+
+def setUpModule():
+    set_language('it')
+
+
+def tearDownModule():
+    set_language()
+
+
 class SystemInfoTests(unittest.TestCase):
     def test_macos_marketing_version_and_architecture(self):
         for arch in ('arm64', 'x86_64'):

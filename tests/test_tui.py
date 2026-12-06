@@ -20,6 +20,17 @@ from tui.views import (
 )
 
 
+from core.i18n import set_language
+
+
+def setUpModule():
+    set_language('it')
+
+
+def tearDownModule():
+    set_language()
+
+
 class TestTUIViews(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -74,11 +85,11 @@ class TestTUIViews(unittest.TestCase):
         self.assertIn("Parametri Radio Wi-Fi Wireless", all_text)
         self.assertIn("SSID Rete", all_text)
         self.assertIn("Potenza Segnale (RSSI)", all_text)
-        self.assertIn("Link Speed (Tx Rate)", all_text)
+        self.assertIn("Velocità TX del collegamento", all_text)
 
         # 4. Gateway, DHCP, DNS
         self.assertIn("2. GATEWAY, DHCP & RISOLUZIONE DNS", all_text)
-        self.assertIn("Default Gateway (Router)", all_text)
+        self.assertIn("Gateway predefinito (router)", all_text)
         self.assertIn("Server DNS di Sistema", all_text)
         self.assertIn("Convalida Crittografica DNSSEC", all_text)
 
@@ -86,14 +97,14 @@ class TestTUIViews(unittest.TestCase):
         self.assertIn("3. CONNESSIONE INTERNET & GEOINTELLIGENCE WAN", all_text)
         self.assertIn("Indirizzo IPv4 Pubblico", all_text)
         self.assertIn("Provider Internet (ISP)", all_text)
-        self.assertIn("Autonomous System (ASN)", all_text)
+        self.assertIn("Sistema autonomo (ASN)", all_text)
         self.assertIn("Posizione Geografica", all_text)
 
         # 6. NAT & Firewall
         self.assertIn("4. ANALISI NAT & SICUREZZA ROUTER (STUN RFC 5389)", all_text)
         self.assertIn("Carrier-Grade NAT (CGNAT)", all_text)
-        self.assertIn("UPnP IGD Router", all_text)
-        self.assertIn("NAT-PMP Router", all_text)
+        self.assertIn("UPnP IGD del router", all_text)
+        self.assertIn("NAT-PMP del router", all_text)
 
     def test_overview_full_ethernet_fields(self):
         """Verifica la formattazione dei parametri cablati Ethernet e Switch discovery."""

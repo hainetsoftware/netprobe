@@ -20,6 +20,17 @@ from tools.replay import (
 )
 
 
+from core.i18n import set_language
+
+
+def setUpModule():
+    set_language("it")
+
+
+def tearDownModule():
+    set_language()
+
+
 class TestFixesV2(unittest.TestCase):
     def setUp(self):
         self.fixtures_dir = os.path.join(os.path.dirname(__file__), "fixtures")

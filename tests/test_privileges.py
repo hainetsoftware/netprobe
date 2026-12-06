@@ -10,6 +10,17 @@ from core.privileges import announce_restrictions, is_elevated
 from core.platform_info import run_cmd
 
 
+from core.i18n import set_language
+
+
+def setUpModule():
+    set_language('it')
+
+
+def tearDownModule():
+    set_language()
+
+
 class PrivilegeTests(unittest.TestCase):
     def test_posix_and_notice(self):
         with patch('core.privileges.os.name', 'posix'), patch('core.privileges.os.geteuid', return_value=1000, create=True):

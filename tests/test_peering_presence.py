@@ -11,10 +11,20 @@ from urllib.error import URLError
 import pytest
 from textual.widgets import DataTable, Label, TabbedContent
 
+from core.i18n import set_language
 from core.ixp_analyzer import IXPAnalyzer
 from core.peering_presence import network_identity
 from tui.app import NetProbeTUIApp
 from tui.views import format_routing_ixp
+
+
+@pytest.fixture(autouse=True)
+def italian_labels():
+    set_language("it")
+    try:
+        yield
+    finally:
+        set_language()
 
 
 NAMEX = "https://www.namex.it/namex-roma/"

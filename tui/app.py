@@ -4,6 +4,9 @@ Fornisce una dashboard reattiva, resiliente al ridimensionamento e navigabile a 
 Supporta esecuzione asincrona non-bloccante tramite worker background thread.
 """
 
+from core.i18n import t
+from ui.localization import localize_bindings
+
 import os
 import sys
 import time
@@ -76,41 +79,43 @@ class NetProbeTUIApp(App):
     """Applicazione TUI moderna Textual per NetProbe di Hai Network."""
 
     TITLE = "NetProbe · Hai Network"
-    SUB_TITLE = "Advanced LAN & Internet Intelligence and Estimation Suite"
+    SUB_TITLE = 'Advanced LAN & Internet Intelligence and Estimation Suite'
     CSS_PATH = "style.tcss"
     ENABLE_COMMAND_PALETTE = False
 
     BINDINGS = [
-        Binding("q", "quit", "Esci"),
-        Binding("space", "start_full_scan", "Scansione Completa"),
-        Binding("s", "start_full_scan", "Completa", show=False),
-        Binding("r", "start_quick_scan", "Scansione Rapida"),
-        Binding("e", "export_report", "Esporta"),
-        Binding("m", "management", "Gestione"),
-        Binding("M", "management", "Gestione", show=False),
-        Binding("t", "toggle_theme", "Tema"),
-        Binding("T", "toggle_theme", "Tema", show=False),
-        Binding("left", "previous_tab", "Scheda Prec.", show=False),
-        Binding("h", "previous_tab", "Scheda Prec.", show=False),
-        Binding("right", "next_tab", "Scheda Succ.", show=False),
-        Binding("l", "next_tab", "Scheda Succ.", show=False),
-        Binding("up", "scroll_up", "Scorri Su", show=False),
-        Binding("k", "scroll_up", "Scorri Su", show=False),
-        Binding("down", "scroll_down", "Scorri Giù", show=False),
-        Binding("j", "scroll_down", "Scorri Giù", show=False),
-        Binding("1", "tab_1", "Sintesi", show=False),
+        Binding("q", "quit", 'Esci'),
+        Binding("space", "start_full_scan", 'Scansione Completa'),
+        Binding("s", "start_full_scan", 'Completa', show=False),
+        Binding("r", "start_quick_scan", 'Scansione Rapida'),
+        Binding("e", "export_report", 'Esporta'),
+        Binding("m", "management", 'Gestione'),
+        Binding("M", "management", 'Gestione', show=False),
+        Binding("t", "toggle_theme", 'Tema'),
+        Binding("T", "toggle_theme", 'Tema', show=False),
+        Binding("left", "previous_tab", 'Scheda Prec.', show=False),
+        Binding("h", "previous_tab", 'Scheda Prec.', show=False),
+        Binding("right", "next_tab", 'Scheda Succ.', show=False),
+        Binding("l", "next_tab", 'Scheda Succ.', show=False),
+        Binding("up", "scroll_up", 'Scorri Su', show=False),
+        Binding("k", "scroll_up", 'Scorri Su', show=False),
+        Binding("down", "scroll_down", 'Scorri Giù', show=False),
+        Binding("j", "scroll_down", 'Scorri Giù', show=False),
+        Binding("1", "tab_1", 'Sintesi', show=False),
         Binding("2", "tab_2", "Wi-Fi", show=False),
         Binding("3", "tab_3", "Ethernet", show=False),
         Binding("4", "tab_4", "LAN", show=False),
         Binding("5", "tab_5", "WAN", show=False),
-        Binding("6", "tab_6", "Performance", show=False),
-        Binding("7", "tab_7", "Mezzo Fisico", show=False),
+        Binding("6", "tab_6", 'Performance', show=False),
+        Binding("7", "tab_7", 'Mezzo Fisico', show=False),
         Binding("8", "tab_8", "IXP", show=False),
-        Binding("9", "tab_9", "Dispositivi", show=False),
+        Binding("9", "tab_9", 'Dispositivi', show=False),
     ]
 
     def __init__(self, initial_data: Optional[Dict[str, Any]] = None, auto_scan: bool = False, storage=None):
         super().__init__()
+        localize_bindings(self)
+        self.sub_title = t(self.SUB_TITLE)
         self.storage = storage
         self.cache_error = None
         if self.storage is None:
@@ -141,38 +146,38 @@ class NetProbeTUIApp(App):
         yield Header(show_clock=True)
         with Container(id="hero-bar"):
             with Horizontal(id="action-buttons"):
-                yield Button("Completa", id="btn-full")
-                yield Button("Rapida", id="btn-quick")
+                yield Button(t('Completa'), id="btn-full")
+                yield Button(t('Rapida'), id="btn-quick")
             with Vertical(id="status-container"):
                 with Horizontal(id="status-row"):
-                    yield Label("Pronto. Seleziona un'azione per iniziare.", id="status-label", markup=False)
+                    yield Label(t("Pronto. Seleziona un'azione per iniziare."), id="status-label", markup=False)
                     yield Label("", id="status-eta", markup=False)
                 yield ProgressBar(id="progress-bar", total=100, show_eta=False)
         with TabbedContent(id="tabs"):
-            with TabPane("› Sintesi", id="tab-dashboard"):
+            with TabPane(t('› Sintesi'), id="tab-dashboard"):
                 yield DashboardView(id="view-dashboard")
-            with TabPane("› Wi-Fi Wireless", id="tab-wifi"):
+            with TabPane(t('› Wi-Fi Wireless'), id="tab-wifi"):
                 yield WifiView(id="view-wifi")
             with TabPane("› Ethernet & Switch", id="tab-ethernet"):
                 yield EthernetView(id="view-ethernet")
-            with TabPane("› LAN & Rete Locale", id="tab-lan"):
+            with TabPane(t('› LAN & Rete Locale'), id="tab-lan"):
                 yield LanView(id="view-lan")
-            with TabPane("› WAN & Sicurezza", id="tab-wan"):
+            with TabPane(t('› WAN & Sicurezza'), id="tab-wan"):
                 yield WanView(id="view-wan")
-            with TabPane("› Performance & Banda", id="tab-performance"):
+            with TabPane(t('› Performance & Banda'), id="tab-performance"):
                 yield PerformanceView(id="view-performance")
-            with TabPane("› Mezzo Fisico & Salti", id="tab-medium"):
+            with TabPane(t('› Mezzo Fisico & Salti'), id="tab-medium"):
                 yield MediumView(id="view-medium")
-            with TabPane("› IXP & Routing Ottico", id="tab-ixp"):
+            with TabPane(t('› IXP & Routing Ottico'), id="tab-ixp"):
                 yield IxpView(id="view-ixp")
-            with TabPane("› Dispositivi LAN", id="tab-devices"):
+            with TabPane(t('› Dispositivi LAN'), id="tab-devices"):
                 yield DevicesView(id="view-devices")
         yield Footer()
 
     def on_mount(self):
         if self.initial_data:
             self._apply_scan_data(self.initial_data)
-            self.query_one("#status-label", Label).update("Dati diagnostici caricati con successo.")
+            self.query_one("#status-label", Label).update(t('Dati diagnostici caricati con successo.'))
         elif self.auto_scan:
             self.action_start_full_scan()
 
@@ -191,11 +196,11 @@ class NetProbeTUIApp(App):
 
     def action_management(self) -> None:
         if self.is_scanning:
-            self.notify("Attendere il completamento della scansione.")
+            self.notify(t('Attendere il completamento della scansione.'))
         elif self.storage:
             self.push_screen(ManagementMenu(self.storage))
         else:
-            self.notify("Cache non disponibile: " + str(self.cache_error), severity="warning")
+            self.notify(t('Cache non disponibile: ') + str(self.cache_error), severity="warning")
 
     def action_toggle_theme(self) -> None:
         self._theme_index = (self._theme_index + 1) % len(THEME_CYCLE)
@@ -208,7 +213,7 @@ class NetProbeTUIApp(App):
                 return
         self.theme = theme_id
         try:
-            self.query_one("#status-label", Label).update(f"› Tema grafico attivo: {theme_label}")
+            self.query_one("#status-label", Label).update(t('› Tema grafico attivo: {0}', theme_label))
         except Exception:
             pass
 
@@ -296,13 +301,13 @@ class NetProbeTUIApp(App):
 
     def action_start_full_scan(self):
         if self.is_scanning:
-            self.notify("Scansione già in corso...", severity="warning")
+            self.notify(t('Scansione già in corso...'), severity="warning")
             return
         self._begin_scan(quick=False)
 
     def action_start_quick_scan(self):
         if self.is_scanning:
-            self.notify("Scansione già in corso...", severity="warning")
+            self.notify(t('Scansione già in corso...'), severity="warning")
             return
         self._begin_scan(quick=True)
 
@@ -310,7 +315,7 @@ class NetProbeTUIApp(App):
         """Initialize UI-owned telemetry before dispatching the worker thread."""
         self.scan_start_time = time.monotonic()
         self._scan_quick = quick
-        self._scan_status_message = "Avvio scansione..."
+        self._scan_status_message = t('Avvio scansione...')
         self._scan_progress = 0
         self.run_scan_worker(quick=quick)
 
@@ -327,14 +332,14 @@ class NetProbeTUIApp(App):
         elapsed = max(0.0, time.monotonic() - self.scan_start_time)
         estimated_total = 8 if self._scan_quick else 40
         eta = max(0, estimated_total - int(elapsed))
-        phase = self._scan_status_message or "Avvio scansione..."
+        phase = self._scan_status_message or t('Avvio scansione...')
         # A Rich group retains the text's overflow settings across Textual versions.
         self.query_one("#status-label", Label).update(
-            Group(Text(f"[● SCANNING] Fase: {phase} ({self._scan_progress}%)", no_wrap=True, overflow="ellipsis"))
+            Group(Text(t('[● SCANNING] Fase: {0} ({1}%)', phase, self._scan_progress), no_wrap=True, overflow="ellipsis"))
         )
         timing = self.query_one("#status-eta", Label)
         timing.update(
-            f"Tempo: {self._format_duration(elapsed):<6} / ETA: ~{self._format_duration(eta)}"
+            t('Tempo: {0:<6} / ETA: ~{1}', self._format_duration(elapsed), self._format_duration(eta))
         )
 
     def _stop_scan_timer(self) -> None:
@@ -344,16 +349,16 @@ class NetProbeTUIApp(App):
 
     def action_export_report(self):
         if not self.scan_data:
-            self.notify("Nessun dato da esportare. Esegui prima una scansione.", severity="warning")
+            self.notify(t('Nessun dato da esportare. Esegui prima una scansione.'), severity="warning")
             return
         ts = int(time.time())
         filename = f"netprobe_report_{ts}.json"
         try:
             with open(filename, "w", encoding="utf-8") as f:
                 json.dump(self.scan_data, f, ensure_ascii=False, indent=2)
-            self.notify(f"Report esportato in {filename}", title="Esportazione Completata", severity="information")
+            self.notify(t('Report esportato in {0}', filename), title=t('Esportazione Completata'), severity="information")
         except Exception as e:
-            self.notify(f"Errore esportazione: {e}", severity="error")
+            self.notify(t('Errore esportazione: {0}', e), severity="error")
 
     @work(thread=True)
     def run_scan_worker(self, quick: bool = False):
@@ -371,7 +376,7 @@ class NetProbeTUIApp(App):
             sys_summary = get_system_summary()
 
             # 1. LAN Scanner
-            progress_cb("Scansione hardware LAN, Wi-Fi e switch...", 15)
+            progress_cb(t('Scansione hardware LAN, Wi-Fi e switch...'), 15)
             lan_scanner = LanScanner()
             lan_data = lan_scanner.scan_all(quick_scan=quick)
 
@@ -381,17 +386,17 @@ class NetProbeTUIApp(App):
             gateway_ip = gw_info.get("ipv4")
 
             # 2. WAN Probe
-            progress_cb("Interrogazione WAN, STUN RFC 5389 e CGNAT...", 30)
+            progress_cb(t('Interrogazione WAN, STUN RFC 5389 e CGNAT...'), 30)
             wan_probe = WanProbe()
             wan_data = wan_probe.probe_all(local_ip=local_ip, gateway_ip=gateway_ip)
 
             # 3. IXP & Traceroute
-            progress_cb("Analisi Peering IXP/PNI e burst BNG Hop 2...", 50)
+            progress_cb(t('Analisi Peering IXP/PNI e burst BNG Hop 2...'), 50)
             ixp_analyzer = IXPAnalyzer()
             ixp_data = ixp_analyzer.analyze_ixp_and_bng(wan_data, progress_cb=progress_cb, full_scan=(not quick))
 
             # 4. Performance Tester
-            progress_cb("Misurazione latenza multi-target e bufferbloat...", 70)
+            progress_cb(t('Misurazione latenza multi-target e bufferbloat...'), 70)
             perf_tester = PerformanceTester()
             perf_data = perf_tester.test_all(
                 gateway_ip=gateway_ip,
@@ -400,7 +405,7 @@ class NetProbeTUIApp(App):
             )
 
             # 5. Estimators & Physics
-            progress_cb("Modellazione fisica e stime probabilistiche...", 90)
+            progress_cb(t('Modellazione fisica e stime probabilistiche...'), 90)
             estimator = NetworkEstimator()
             est_data = estimator.calculate_all(lan_data, wan_data, perf_data, ixp_data=ixp_data)
 
@@ -421,7 +426,7 @@ class NetProbeTUIApp(App):
             full_report["field_status"] = build_field_provenance(full_report)
 
             ingest_report(full_report, storage=self.storage)
-            progress_cb("Scansione completata con successo!", 100)
+            progress_cb(t('Scansione completata con successo!'), 100)
             self.call_from_thread(self._on_scan_success, full_report)
 
         except Exception as e:
@@ -436,8 +441,8 @@ class NetProbeTUIApp(App):
             self.scan_start_time = time.monotonic()
         self.query_one("#btn-full", Button).disabled = True
         self.query_one("#btn-quick", Button).disabled = True
-        scan_type = "Rapida" if quick else "Completa"
-        self._scan_status_message = f"Avvio scansione di rete {scan_type}..."
+        scan_type = t('Rapida') if quick else t('Completa')
+        self._scan_status_message = t('Avvio scansione di rete {0}...', scan_type)
         self._scan_progress = 5
         self.query_one("#progress-bar", ProgressBar).update(progress=5)
         self._stop_scan_timer()
@@ -460,20 +465,20 @@ class NetProbeTUIApp(App):
         self.query_one("#btn-full", Button).disabled = False
         self.query_one("#btn-quick", Button).disabled = False
         self.query_one("#status-label", Label).update(
-            f"[OK] COMPLETATO — Scansione completata in {self._format_duration(elapsed)}"
+            t('[OK] COMPLETATO — Scansione completata in {0}', self._format_duration(elapsed))
         )
         self.query_one("#status-eta", Label).display = False
         self.query_one("#progress-bar", ProgressBar).update(progress=100)
-        self.notify("Scansione completata con successo!", title=self.TITLE, severity="information")
+        self.notify(t('Scansione completata con successo!'), title=self.TITLE, severity="information")
 
     def _on_scan_error(self, err_msg: str):
         self._stop_scan_timer()
         self.is_scanning = False
         self.query_one("#btn-full", Button).disabled = False
         self.query_one("#btn-quick", Button).disabled = False
-        self.query_one("#status-label", Label).update(f"[FAIL] Errore durante la scansione: {err_msg}")
+        self.query_one("#status-label", Label).update(t('[FAIL] Errore durante la scansione: {0}', err_msg))
         self.query_one("#status-eta", Label).display = False
-        self.notify(f"Errore scansione: {err_msg}", title=self.TITLE, severity="error")
+        self.notify(t('Errore scansione: {0}', err_msg), title=self.TITLE, severity="error")
 
     def on_unmount(self) -> None:
         self._stop_scan_timer()

@@ -5,6 +5,8 @@ Entrypoint principale: supporto sia CLI (riga di comando) che GUI (Local Web Das
 Funziona su macOS (Apple Silicon M1/M2/M3 / Intel), Windows e Linux.
 """
 
+from core.i18n import t
+
 import sys
 import os
 import argparse
@@ -66,8 +68,8 @@ def run_cli_scan(quick: bool = False, full: bool = False, json_output: bool = Fa
 
     if not json_output:
         ui.print_banner(sys_summary)
-        scan_type_str = "RAPIDA" if quick else "COMPLETA (con test banda e bufferbloat)"
-        print(f"{ui.BOLD}{ui.BRIGHT_CYAN}[INFO] Avvio scansione di rete {scan_type_str}...{ui.RESET}\n")
+        scan_type_str = t('RAPIDA') if quick else t('COMPLETA (con test banda e bufferbloat)')
+        print(t('{0}{1}[INFO] Avvio scansione di rete {2}...{3}\n', ui.BOLD, ui.BRIGHT_CYAN, scan_type_str, ui.RESET))
 
     # 1. LAN Scanner (con eventuale Switch Discovery se Ethernet)
     lan_scanner = LanScanner()
@@ -125,38 +127,18 @@ def run_cli_scan(quick: bool = False, full: bool = False, json_output: bool = Fa
     if json_output:
         print(json.dumps(full_report, ensure_ascii=False, indent=2))
     elif export_path:
-        print(f"{ui.BRIGHT_GREEN}[OK] Report esportato con successo in: {export_path}{ui.RESET}\n")
+        print(t('{0}[OK] Report esportato con successo in: {1}{2}\n', ui.BRIGHT_GREEN, export_path, ui.RESET))
 
 
 def export_report(data: dict, file_path: str):
     """Esporta i dati diagnostici in formato JSON o HTML standalone."""
     if file_path.endswith(".html"):
-        html_file = os.path.join(BASE_DIR, "old", "gui", "web", "static", "index.html")
-        css_file = os.path.join(BASE_DIR, "old", "gui", "web", "static", "style.css")
-        js_file = os.path.join(BASE_DIR, "old", "gui", "web", "static", "app.js")
+        from core.web_report import render_dashboard
 
-        if os.path.exists(html_file) and os.path.exists(css_file) and os.path.exists(js_file):
-            with open(html_file, "r", encoding="utf-8") as f:
-                html_content = f.read()
-            with open(css_file, "r", encoding="utf-8") as f:
-                css_content = f.read()
-            with open(js_file, "r", encoding="utf-8") as f:
-                js_content = f.read()
-
-            html_content = html_content.replace('<link rel="stylesheet" href="/static/style.css">', f"<style>\n{css_content}\n</style>")
-            report_json = json.dumps(data, ensure_ascii=False).replace("<", r"\u003c")
-            injected_js = f"""
-            <script>
-            window.PRELOADED_NETPROBE_DATA = {report_json};
-            </script>
-            <script>
-            {js_content.replace('fetch("/api/data")', 'Promise.resolve({ json: () => Promise.resolve(window.PRELOADED_NETPROBE_DATA) })')}
-            </script>
-            """
-            html_content = html_content.replace('<script src="/static/app.js"></script>', injected_js)
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(html_content)
-            return
+        html_content = render_dashboard(data)
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(html_content)
+        return
 
     # Default: JSON
     if not file_path.endswith(".json") and not file_path.endswith(".html"):
@@ -165,27 +147,34 @@ def export_report(data: dict, file_path: str):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def main():
+def parse_arguments():
     parser = argparse.ArgumentParser(
-        description="NetProbe by Hai Network - Advanced LAN & Internet Intelligence and Estimation Suite",
+        description=t('NetProbe by Hai Network - Advanced LAN & Internet Intelligence and Estimation Suite'),
         formatter_class=argparse.RawTextHelpFormatter
     )
 
-    parser.add_argument("--tui", action="store_true", help="Avvia la dashboard interattiva moderna a schermo intero (default se nessun flag è specificato)")
+    parser.add_argument("--tui", action="store_true", help=t('Avvia la dashboard interattiva moderna a schermo intero (default se nessun flag è specificato)'))
     parser.add_argument("--open-db", action="store_true",
-                        help="Open local SQLite database folder in system file manager and exit")
-    parser.add_argument("--non-interactive", "--cli", action="store_true", dest="non_interactive", help="Esegui in modalità non-interattiva / headless nel terminale")
-    parser.add_argument("--quick", action="store_true", help="Scansione veloce (salta il test di banda approfondito)")
-    parser.add_argument("--full", action="store_true", help="Scansione approfondita con misurazione banda e bufferbloat")
-    parser.add_argument("--json", action="store_true", help="Stampa l'output unicamente in formato JSON puro (per automazione)")
-    parser.add_argument("--no-color", action="store_true", help="Disattiva la colorazione ANSI nel terminale")
-    parser.add_argument("--export", type=str, metavar="FILE", help="Esporta il report diagnostico in file JSON o HTML")
+                        help=t('Open local SQLite database folder in system file manager and exit'))
+    parser.add_argument("--non-interactive", "--cli", action="store_true", dest="non_interactive", help=t('Esegui in modalità non-interattiva / headless nel terminale'))
+    parser.add_argument("--quick", action="store_true", help=t('Scansione veloce (salta il test di banda approfondito)'))
+    parser.add_argument("--full", action="store_true", help=t('Scansione approfondita con misurazione banda e bufferbloat'))
+    parser.add_argument("--json", action="store_true", help=t("Stampa l'output unicamente in formato JSON puro (per automazione)"))
+    parser.add_argument("--no-color", action="store_true", help=t('Disattiva la colorazione ANSI nel terminale'))
+    parser.add_argument("--export", type=str, metavar="FILE", help=t('Esporta il report diagnostico in file JSON o HTML'))
 
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def main():
+    from core.cli_arguments import localized_argparse
+
+    with localized_argparse():
+        args = parse_arguments()
     if args.open_db:
         from core.storage import StorageManager
         if not StorageManager().open_storage_dir():
-            print('[NetProbe] Impossibile aprire la cartella del database.', file=sys.stderr)
+            print(t('[NetProbe] Impossibile aprire la cartella del database.'), file=sys.stderr)
         sys.exit(0)
     from core.bootstrap import ensure_dependencies
     from core.privileges import announce_restrictions
@@ -195,40 +184,32 @@ def main():
     # Se l'utente specifica --non-interactive, --cli, --json, --export, --quick o --full senza --tui esplicito, esegui headless
     headless = args.non_interactive or args.json or args.quick or args.full or (args.export and not args.tui)
 
-    if headless and not args.tui:
+    if not headless or args.tui:
+        # Modalità interattiva predefinita TUI (senza auto-start: attende interazione dell'utente)
+        try:
+            from tui.app import NetProbeTUIApp
+            NetProbeTUIApp(auto_scan=False).run()
+            return
+        except ImportError:
+            # Ripiego su modalità CLI se textual o altre dipendenze TUI non sono installate
+            if args.tui:
+                sys.stderr.write(t("Nota: La dashboard TUI richiede 'textual' (pip install textual).\nPassaggio alla visualizzazione CLI standard...\n\n"))
+        except Exception as error:
+            print(t('[NetProbe] Interfaccia interattiva non disponibile: {0}. Uso delle tabelle CLI.', error), file=sys.stderr)
+
+    try:
         run_cli_scan(
             quick=args.quick,
             full=args.full,
             json_output=args.json,
             no_color=args.no_color,
-            export_path=args.export
+            export_path=args.export,
         )
-    else:
-        # Modalità interattiva predefinita TUI (senza auto-start: attende interazione dell'utente)
-        try:
-            from tui.app import NetProbeTUIApp
-            NetProbeTUIApp(auto_scan=False).run()
-        except ImportError:
-            # Ripiego su modalità CLI se textual o altre dipendenze TUI non sono installate
-            if args.tui:
-                sys.stderr.write("Nota: La dashboard TUI richiede 'textual' (pip install textual).\nPassaggio alla visualizzazione CLI standard...\n\n")
-            run_cli_scan(
-                quick=args.quick,
-                full=args.full,
-                json_output=args.json,
-                no_color=args.no_color,
-                export_path=args.export
-            )
-        except Exception as error:
-            print(f"[NetProbe] Interfaccia interattiva non disponibile: {error}. Uso delle tabelle CLI.", file=sys.stderr)
-            # Ripiego pulito su modalità CLI in caso di assenza TTY o terminale non supportato
-            run_cli_scan(
-                quick=args.quick,
-                full=args.full,
-                json_output=args.json,
-                no_color=args.no_color,
-                export_path=args.export
-            )
+    except Exception as error:
+        from core.report_text import report_text
+
+        print(t('[NetProbe] Errore durante la scansione: {0}', report_text(str(error))), file=sys.stderr)
+        raise SystemExit(1) from error
 
 
 if __name__ == "__main__":

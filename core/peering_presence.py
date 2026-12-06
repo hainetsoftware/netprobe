@@ -1,21 +1,23 @@
 """Collect and display public presence separately from measured routing evidence."""
 
+from core.i18n import t
+
 import re
 import urllib.request
 from html.parser import HTMLParser
 
 
 IXP_REGIONS = (
-    ("italy", "Italia"),
-    ("europe", "Europa fuori Italia"),
-    ("world", "Resto del mondo"),
+    ("italy", 'Italia'),
+    ("europe", 'Europa fuori Italia'),
+    ("world", 'Resto del mondo'),
 )
-PRESENCE_REGIONS = (*IXP_REGIONS, ("unlocated", "Località non classificata"))
+PRESENCE_REGIONS = (*IXP_REGIONS, ("unlocated", 'Località non classificata'))
 PRESENCE_TITLES = {
-    "exchange_groups": "Presenza IXP",
-    "facility_groups": "Strutture di interconnessione e PoP",
+    "exchange_groups": 'Presenza IXP',
+    "facility_groups": 'Strutture di interconnessione e PoP',
 }
-COVERAGE_NOTE = "PeeringDB ha copertura variabile; gli elenchi IXP integrativi coprono Namex Roma e MIX Milano."
+COVERAGE_NOTE = 'PeeringDB ha copertura variabile; gli elenchi IXP integrativi coprono Namex Roma e MIX Milano.'
 EVIDENCE_NOTE = "Le adesioni IXP non confermano il transito del traffico, una struttura o un PoP dell'operatore."
 
 RELATED_NETWORKS = {
@@ -202,14 +204,14 @@ def network_identity(wan, presence):
     masked = (wan.get("privacy_and_routing") or {}).get("is_vpn_or_proxy")
     network = " · ".join(part for part in (name, f"AS{asn}" if asn else "") if part)
     if not asn or masked:
-        return "ISP di accesso incerto" + (f" · rete WAN rilevata {network}" if network else "")
-    return f"ISP di accesso rilevato · {network}"
+        return t('ISP di accesso incerto') + (t(' · rete WAN rilevata {0}', network) if network else "")
+    return t('ISP di accesso rilevato · {0}', network)
 
 
 def participant_name(item):
     labels = {
-        "access": "accesso", "backbone": "backbone correlato", "related": "rete correlata",
-        "affiliate": "affiliata",  # Existing exports
+        "access": t('accesso'), "backbone": t('backbone correlato'), "related": t('rete correlata'),
+        "affiliate": t('affiliata'),  # Existing exports
     }
     name = f"AS{item['asn']} {item.get('name') or ''}".rstrip()
     label = labels.get(item.get("relationship"))
@@ -218,7 +220,7 @@ def participant_name(item):
 
 def related_display(presence):
     names = [participant_name(item) for item in presence.get("related_networks", [])]
-    return "Reti correlate · " + ", ".join(names) if names else ""
+    return t('Reti correlate · ') + ", ".join(names) if names else ""
 
 
 def presence_display(ixp):
@@ -230,25 +232,25 @@ def presence_display(ixp):
 
 
 def presence_notes(presence):
-    notes = [COVERAGE_NOTE, EVIDENCE_NOTE]
+    notes = [t(COVERAGE_NOTE), t(EVIDENCE_NOTE)]
     missing = presence.get("unavailable") or []
     if missing:
-        notes.append("Fonti non disponibili · " + ", ".join(missing))
+        notes.append(t('Fonti non disponibili · ') + ", ".join(map(t, missing)))
     cached = presence.get("cached_sources") or []
     if cached:
-        notes.append("Ultimi dati verificati in cache · " + ", ".join(cached))
+        notes.append(t('Ultimi dati verificati in cache · ') + ", ".join(map(t, cached)))
     if presence.get("availability") == "legacy":
-        notes.append("Il report non contiene una verifica aggiornata delle adesioni, delle strutture o dei PoP.")
+        notes.append(t('Il report non contiene una verifica aggiornata delle adesioni, delle strutture o dei PoP.'))
     return notes
 
 
 def empty_presence(kind, asn, has_rows=False):
-    evidence = "adesioni IXP" if kind == "exchange_groups" else "strutture o PoP"
+    evidence = t('adesioni IXP') if kind == "exchange_groups" else t('strutture o PoP')
     if not asn:
-        return f"Nessun dato per l'ISP di accesso · ASN non rilevato."
+        return t("Nessun dato per l'ISP di accesso · ASN non rilevato.")
     if has_rows:
-        return f"Nessun dato su {evidence} per AS{asn} nelle fonti disponibili."
-    return f"Nessun dato su {evidence} nelle fonti disponibili per questa area."
+        return t('Nessun dato su {0} per AS{1} nelle fonti disponibili.', evidence, asn)
+    return t('Nessun dato su {0} nelle fonti disponibili per questa area.', evidence)
 
 
 def exchange_row(exchange):
@@ -257,7 +259,7 @@ def exchange_row(exchange):
 
 
 def facility_row(facility):
-    kind = "PoP documentato" if facility["kind"] == "pop" else "Interconnessione"
+    kind = t('PoP documentato') if facility["kind"] == "pop" else t('Interconnessione')
     return (facility.get("name") or "-", facility.get("city") or "-", facility.get("country") or "-",
             participant_name({"asn": facility["asn"], **facility["network"]}), kind)
 
@@ -276,7 +278,7 @@ def presence_sections(presence, asn):
             gap = (""
                    if has_access_presence(kind, rows, asn)
                    else empty_presence(kind, asn, bool(rows)))
-            yield region, kind, f"{title} · {label}", rows, gap
+            yield region, kind, f"{t(title)} · {t(label)}", rows, gap
 
 
 def format_presence_rows(wan, ixp):

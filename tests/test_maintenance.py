@@ -13,6 +13,17 @@ from core.lan_scanner import LanScanner
 from core.performance import PerformanceTester, recompute_speed_agreement_and_limit
 
 
+from core.i18n import set_language
+
+
+def setUpModule():
+    set_language("it")
+
+
+def tearDownModule():
+    set_language()
+
+
 class TestSpeedEndpoints(unittest.TestCase):
     def setUp(self):
         env = patch.dict(os.environ, {}, clear=True)

@@ -1,4 +1,7 @@
 """Management modal shared by the idle and results dashboard."""
+from core.i18n import t
+from ui.localization import localize_bindings
+
 import time
 import sqlite3
 from textual.app import ComposeResult
@@ -28,23 +31,24 @@ class ManagementMenu(ModalScreen):
 
     def __init__(self, storage):
         super().__init__()
+        localize_bindings(self)
         self.storage = storage
         self.confirm_action = None
 
     def compose(self) -> ComposeResult:
         with VerticalScroll():
-            yield Label('NetProbe MANAGEMENT & CACHE CONTROL', markup=False)
+            yield Label(t('NetProbe MANAGEMENT & CACHE CONTROL'), markup=False)
             yield Label('', id='management-status', markup=False)
-            for n, text in enumerate(('Select UI Theme', 'Clean Invalids (timed-out or corrupt runs)',
-                                      'Export Anonymized Dataset (JSONL)', 'Reset Telemetry Cache (keep config)',
-                                      'Factory Reset (all data and settings)'), 1):
+            for n, text in enumerate((t('Select UI Theme'), t('Clean Invalids (timed-out or corrupt runs)'),
+                                      t('Export Anonymized Dataset (JSONL)'), t('Reset Telemetry Cache (keep config)'),
+                                      t('Factory Reset (all data and settings)')), 1):
                 yield Button(f'[{n}] {text}', id=f'manage-{n}')
             with Vertical(id='theme-choices'):
                 for theme in THEMES:
                     yield Button(theme, id=f'select-{theme}')
             yield Label('', id='management-message', markup=False)
-            yield Button('[o] Open Database Directory in File Manager', id='manage-open-db')
-            yield Button('[q] Return to Diagnostics', id='manage-close')
+            yield Button(t('[o] Open Database Directory in File Manager'), id='manage-open-db')
+            yield Button(t('[q] Return to Diagnostics'), id='manage-close')
 
     def on_mount(self):
         self.refresh_status()
@@ -54,12 +58,10 @@ class ManagementMenu(ModalScreen):
         try:
             s = self.storage.status()
         except (OSError, sqlite3.Error) as error:
-            self.query_one('#management-status', Label).update(f'Cache unavailable: {error}')
+            self.query_one('#management-status', Label).update(t('Cache unavailable: {0}', error))
             return
         self.query_one('#management-status', Label).update(
-            f"Database Path: {s['path']}\nDatabase Size: {s['size_kb']} KB\n"
-            f"Cached Runs: {s['total']} total ({s['clean']} clean, {s['congested']} congested)\n"
-            f"Active Theme: {s['theme']}")
+            t('Database Path: {0}\nDatabase Size: {1} KB\nCached Runs: {2} total ({3} clean, {4} congested)\nActive Theme: {5}', s['path'], s['size_kb'], s['total'], s['clean'], s['congested'], s['theme']))
 
     def action_close(self):
         self.dismiss()
@@ -68,8 +70,8 @@ class ManagementMenu(ModalScreen):
         self.confirm_action = None
         opened = self.storage.open_storage_dir()
         self.query_one('#management-message', Label).update(
-            '[NetProbe] Cartella aperta nel file manager.' if opened else
-            '[NetProbe] Impossibile aprire la cartella del database.')
+            t('[NetProbe] Cartella aperta nel file manager.') if opened else
+            t('[NetProbe] Impossibile aprire la cartella del database.'))
 
     def action_choose(self, choice):
         try:
@@ -81,24 +83,24 @@ class ManagementMenu(ModalScreen):
         message = self.query_one('#management-message', Label)
         if choice in (4, 5) and self.confirm_action != choice:
             self.confirm_action = choice
-            message.update('[WARN] Press the same action again to confirm deletion. Any other action cancels.')
+            message.update(t('[WARN] Press the same action again to confirm deletion. Any other action cancels.'))
             return
         self.confirm_action = None
         if choice == 1:
             self.query_one('#theme-choices').toggle_class('visible')
         elif choice == 2:
-            message.update(f'[OK] Removed {self.storage.clean_invalids()} invalid runs.')
+            message.update(t('[OK] Removed {0} invalid runs.', self.storage.clean_invalids()))
         elif choice == 3:
             path = self.storage.db_path.parent / f'netprobe_dataset_{time.time_ns()}.jsonl'
             count = self.storage.export_anonymized(path)
-            message.update(f'[OK] Exported {count} runs: {path}')
+            message.update(t('[OK] Exported {0} runs: {1}', count, path))
         elif choice == 4:
             self.storage.reset_telemetry()
-            message.update('[OK] Telemetry cache cleared.')
+            message.update(t('[OK] Telemetry cache cleared.'))
         elif choice == 5:
             self.storage.factory_reset()
             self.app.theme = self.storage.get_theme()
-            message.update('[OK] All cached data and settings cleared.')
+            message.update(t('[OK] All cached data and settings cleared.'))
         self.refresh_status()
 
     def on_button_pressed(self, event: Button.Pressed):

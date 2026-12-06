@@ -4,6 +4,8 @@ Fornisce API REST per la scansione della rete e serve la dashboard Web GUI.
 Non richiede alcuna dipendenza esterna (Flask, FastAPI, ecc.).
 """
 
+from core.i18n import get_language, t
+
 import sys
 import os
 import json
@@ -22,8 +24,7 @@ from core.performance import PerformanceTester
 from core.estimators import NetworkEstimator
 from core.validators import validate_scan_results
 from core.provenance import build_field_provenance
-
-STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+from core.web_report import STATIC_DIR, render_dashboard
 
 
 class NetProbeDataCache:
@@ -35,7 +36,7 @@ class NetProbeDataCache:
         self.cached_data: Optional[Dict[str, Any]] = None
         self.is_scanning = False
         self.last_scan_time = 0.0
-        self.status_message = "Pronto"
+        self.status_message = t('Pronto')
         self.progress = 0
         self.phase = "idle"
         self.live = {"dir": None, "mbps": 0.0}
@@ -80,7 +81,7 @@ class NetProbeDataCache:
             self.progress = 0
             self.phase = "lan"
             self.live = {"dir": None, "mbps": 0.0}
-            self.status_message = "Scansione in corso..."
+            self.status_message = t('Scansione in corso...')
             self.job_id += 1
         threading.Thread(target=self._worker, args=(quick_scan,), daemon=True).start()
         return True
@@ -103,17 +104,17 @@ class NetProbeDataCache:
             perf_tester = PerformanceTester()
             estimator = NetworkEstimator()
 
-            self._set("Analisi scheda di rete, LAN e apparato switch...", 5, "lan")
+            self._set(t('Analisi scheda di rete, LAN e apparato switch...'), 5, "lan")
             sys_summary = get_system_summary()
             lan_data = lan_scanner.scan_all(quick_scan=quick_scan, progress_cb=lambda m, p: self._set(m, p, "lan"))
             p_iface = lan_data.get("primary_interface") or {}
             local_ip = p_iface.get("ipv4")
             gateway_ip = (lan_data.get("gateway") or {}).get("ipv4")
 
-            self._set("Analisi rete pubblica, NAT e ISP...", 15, "wan")
+            self._set(t('Analisi rete pubblica, NAT e ISP...'), 15, "wan")
             wan_data = wan_probe.probe_all(local_ip=local_ip, gateway_ip=gateway_ip)
 
-            self._set("Traceroute diagnostico, Peering IXP e Hop 2 BNG...", 25, "ixp")
+            self._set(t('Traceroute diagnostico, Peering IXP e Hop 2 BNG...'), 25, "ixp")
             ixp_data = ixp_analyzer.analyze_ixp_and_bng(wan_data, progress_cb=lambda m, p: self._set(m, p, "ixp"))
 
             def cb(msg, pct, live=None):
@@ -122,7 +123,7 @@ class NetProbeDataCache:
                 self._set(msg, scaled_pct, phase, live if live is not None else None)
 
             perf_data = perf_tester.test_all(gateway_ip=gateway_ip, run_speed_test=(not quick_scan), progress_cb=cb)
-            self._set("Calcolo stime fisiche e modelli matematici...", 97, "estimation", {"dir": None, "mbps": 0.0})
+            self._set(t('Calcolo stime fisiche e modelli matematici...'), 97, "estimation", {"dir": None, "mbps": 0.0})
             est_data = estimator.calculate_all(lan_data, wan_data, perf_data, ixp_data=ixp_data)
 
             report = {
@@ -139,13 +140,13 @@ class NetProbeDataCache:
             with self._lock:
                 self.cached_data = report
                 self.last_scan_time = time.time()
-                self.status_message = "Completato"
+                self.status_message = t('Completato')
                 self.progress = 100
                 self.phase = "done"
         except Exception as e:  # noqa
             with self._lock:
                 self.error = f"{type(e).__name__}: {e}"
-                self.status_message = "Errore durante la scansione"
+                self.status_message = t('Errore durante la scansione')
                 self.phase = "error"
         finally:
             with self._lock:
@@ -158,16 +159,18 @@ class NetProbeHTTPRequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path == "/" or path == "/index.html":
-            self._serve_file(os.path.join(STATIC_DIR, "index.html"), "text/html; charset=utf-8")
+            self._serve_dashboard()
         elif path.startswith("/static/"):
             rel_file = path[len("/static/"):]
             # Protezione traversal
             safe_file = os.path.normpath(os.path.join(STATIC_DIR, rel_file))
-            if safe_file.startswith(STATIC_DIR) and os.path.exists(safe_file):
+            if safe_file == str(STATIC_DIR / "index.html"):
+                self._serve_dashboard()
+            elif safe_file.startswith(str(STATIC_DIR)) and os.path.exists(safe_file):
                 mime = self._get_mime_type(safe_file)
                 self._serve_file(safe_file, mime)
             else:
-                self.send_error(404, "File non trovato")
+                self.send_error(404, t('File non trovato'))
         elif path == "/api/status":
             self._send_json(NetProbeDataCache.get_instance().snapshot())
         elif path == "/api/data":
@@ -183,20 +186,42 @@ class NetProbeHTTPRequestHandler(BaseHTTPRequestHandler):
             started = cache.start_scan(quick_scan=quick)
             self._send_json({"started": started, **cache.snapshot()}, status=200 if started else 409)
         else:
-            self.send_error(404, "Endpoint non trovato")
+            self.send_error(404, t('Endpoint non trovato'))
+
+    def _serve_dashboard(self):
+        try:
+            content = render_dashboard().encode("utf-8")
+        except OSError as error:
+            self.send_error(500, t('Errore interno: {0}', error))
+            return
+        self._send_content(content, "text/html; charset=utf-8", language=get_language())
 
     def _serve_file(self, file_path: str, content_type: str):
         try:
             with open(file_path, "rb") as f:
                 content = f.read()
-            self.send_response(200)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(content)))
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            self.wfile.write(content)
         except Exception as e:
-            self.send_error(500, f"Errore interno: {e}")
+            self.send_error(500, t('Errore interno: {0}', e))
+            return
+        self._send_content(content, content_type)
+
+    def _send_content(self, content, content_type, language=None):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-cache")
+        if language:
+            self.send_header("Content-Language", language)
+        self.end_headers()
+        self.wfile.write(content)
+
+    def send_error(self, code, message=None, explain=None):
+        self.error_message_format = (
+            '<!DOCTYPE html><html lang="' + get_language() + '"><meta charset="utf-8">'
+            '<title>' + t("Error response") + '</title><h1>' + t("Error response") + '</h1>'
+            '<p>' + t("Error code") + ': %(code)d</p><p>%(message)s</p></html>'
+        )
+        super().send_error(code, message, explain)
 
     def _send_json(self, data: Any, status: int = 200):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -243,7 +268,7 @@ def start_gui_server(initial_scan_quick: bool = False, open_browser: bool = True
     server = ThreadingHTTPServer(("127.0.0.1", actual_port), NetProbeHTTPRequestHandler)
     
     url = f"http://127.0.0.1:{actual_port}"
-    print(f"\n[OK] Server Web GUI avviato con successo su: \033[1;36m{url}\033[0m")
+    print(t('\n[OK] Server Web GUI avviato con successo su: \x1b[1;36m{0}\x1b[0m', url))
     
     # Pre-riscalda la cache in background
     NetProbeDataCache.get_instance().start_scan(quick_scan=True)
@@ -257,7 +282,7 @@ def start_gui_server(initial_scan_quick: bool = False, open_browser: bool = True
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nArresto del server GUI in corso...")
+        print(t('\nArresto del server GUI in corso...'))
         server.server_close()
         return 0
 

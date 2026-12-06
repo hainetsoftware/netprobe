@@ -1,5 +1,7 @@
 """Human-readable platform names and shared report header bindings."""
 
+from core.i18n import t
+
 import os
 import platform
 import plistlib
@@ -101,11 +103,13 @@ def get_pretty_os_info(system_info=None):
 
 def format_system_header(system, lan=None):
     """Bind the same canonical fields in CLI, TUI and report summaries."""
-    header = (f"Host: {system.get('hostname') or 'N/D'} | OS: {get_pretty_os_info(system)}"
-              f" | Python: {system.get('python_version') or system.get('python') or 'N/D'}")
+    missing = t("N/D")
+    os_name = get_pretty_os_info(system)
+    header = (f"Host: {system.get('hostname') or missing} | OS: {missing if os_name == 'N/D' else os_name}"
+              f" | Python: {system.get('python_version') or system.get('python') or missing}")
     if lan is not None:
         interface = lan.get('primary_interface') or {}
-        name = interface.get('name') or lan.get('primary_interface_name') or 'N/D'
-        kind = lan.get('interface_type') or interface.get('type') or 'N/D'
-        header += f' | Interfaccia: {name} ({kind})'
+        name = interface.get('name') or lan.get('primary_interface_name') or missing
+        kind = t(lan.get('interface_type') or interface.get('type') or 'N/D')
+        header += t(' | Interfaccia: {0} ({1})', name, kind)
     return header

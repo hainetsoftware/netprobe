@@ -21,6 +21,17 @@ def _report():
     }
 
 
+from core.i18n import set_language
+
+
+def setUpModule():
+    set_language('it')
+
+
+def tearDownModule():
+    set_language()
+
+
 class TestNoneRendering(unittest.TestCase):
     def test_estimates_are_none(self):
         est = _report()["estimations"]

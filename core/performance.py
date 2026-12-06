@@ -7,6 +7,8 @@ Modulo per misurazione prestazionale avanzata della connessione:
 - Bufferbloat Bidirezionale (Loaded Ping in Download e Loaded Ping in Upload) con grading da A+ a F
 """
 
+from core.i18n import t
+
 import os
 import time
 import socket
@@ -341,7 +343,7 @@ class PerformanceTester:
                 pass
 
         if progress_cb:
-            progress_cb("Misurazione latenza, jitter e packet loss...", 10)
+            progress_cb(t('Misurazione latenza, jitter e packet loss...'), 10)
 
         # 1. Multi-Target Ping & Jitter
         latency_results = self.measure_all_targets(gateway_ip)
@@ -437,7 +439,7 @@ class PerformanceTester:
         if run_speed_test:
             # 1. Autocalibrazione limite interprete (loopback server locale)
             if progress_cb:
-                progress_cb("Autocalibrazione throughput interprete locale...", 25)
+                progress_cb(t('Autocalibrazione throughput interprete locale...'), 25)
             tool_ceiling = self.measure_tool_ceiling()
 
             # 2. Rilevamento contatori interfaccia psutil pre-test
@@ -462,13 +464,13 @@ class PerformanceTester:
             secondary_ep = None
             if not is_custom:
                 if progress_cb:
-                    progress_cb("Verifica pre-flight latenza e selezione endpoint...", 32)
+                    progress_cb(t('Verifica pre-flight latenza e selezione endpoint...'), 32)
                 primary_ep, secondary_ep = self.select_best_endpoints(timeout_s=0.4)
 
             main_server = primary_ep["host"] if primary_ep else custom_host
             endpoint_name = (primary_ep or {}).get("name", main_server)
             if progress_cb:
-                progress_cb(f"Esecuzione test Download streaming ({endpoint_name})...", 35)
+                progress_cb(t('Esecuzione test Download streaming ({0})...', endpoint_name), 35)
 
             # Test Download con pinger sul target allineato
             loaded_target_host = best_target_data.get("host") or "1.1.1.1"
@@ -516,7 +518,7 @@ class PerformanceTester:
                     headline_server = sec_host
 
             if progress_cb:
-                progress_cb("Esecuzione test Upload streaming continuo...", 70)
+                progress_cb(t('Esecuzione test Upload streaming continuo...'), 70)
 
             # Test Upload (Cloudflare) con pinger sul target allineato
             ul_res, ul_loaded_rtt = self.measure_upload_stream(
@@ -686,7 +688,7 @@ class PerformanceTester:
             }
 
         if progress_cb:
-            progress_cb("Analisi prestazionale completata.", 100)
+            progress_cb(t('Analisi prestazionale completata.'), 100)
 
         return {
             "latency_targets": latency_results,

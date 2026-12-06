@@ -1,4 +1,6 @@
 """Privilege inspection; network probes always use bounded native commands."""
+from core.i18n import t
+
 import os
 import sys
 
@@ -15,5 +17,5 @@ def is_elevated():
 
 def announce_restrictions():
     if not is_elevated():
-        print('[NetProbe] Avviso: esecuzione senza privilegi di amministratore/root.', file=sys.stderr)
-        print('[NetProbe] Le operazioni di rete a basso livello utilizzeranno i tool di sistema non privilegiati.', file=sys.stderr)
+        print(t('[NetProbe] Avviso: esecuzione senza privilegi di amministratore/root.'), file=sys.stderr)
+        print(t('[NetProbe] Le operazioni di rete a basso livello utilizzeranno i tool di sistema non privilegiati.'), file=sys.stderr)

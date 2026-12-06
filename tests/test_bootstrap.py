@@ -8,6 +8,17 @@ from contextlib import redirect_stderr
 from core import bootstrap
 
 
+from core.i18n import set_language
+
+
+def setUpModule():
+    set_language('it')
+
+
+def tearDownModule():
+    set_language()
+
+
 class BootstrapTests(unittest.TestCase):
     def test_import_name_mapping(self):
         with patch.object(bootstrap.importlib.util, 'find_spec', side_effect=lambda name: None if name == 'dns' else object()), patch.object(bootstrap.metadata, 'version', return_value='99.0.0'):

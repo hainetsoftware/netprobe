@@ -49,6 +49,17 @@ def simulated_scan(data, tui=False):
         yield
 
 
+from core.i18n import set_language
+
+
+def setUpModule():
+    set_language("it")
+
+
+def tearDownModule():
+    set_language()
+
+
 class AutomaticTelemetryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

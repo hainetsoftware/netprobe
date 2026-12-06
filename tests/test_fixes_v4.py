@@ -29,6 +29,17 @@ from core.provenance import build_field_provenance
 from tools.audit_basics import NetworkAuditor, render_table, get_ref_network_quality, get_ref_dig_dnssec
 
 
+from core.i18n import set_language
+
+
+def setUpModule():
+    set_language("it")
+
+
+def tearDownModule():
+    set_language()
+
+
 class TestFixesV4(unittest.TestCase):
 
     # -------------------------------------------------------------

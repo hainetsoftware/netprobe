@@ -4,6 +4,8 @@ routing, DHCP, DNS, vicinato ARP e sweep dispositivi attivi.
 Supporta macOS, Linux e Windows con risoluzione vendor OUI.
 """
 
+from core.i18n import t
+
 import socket
 import re
 import time
@@ -1532,7 +1534,7 @@ class LanScanner:
 
         # 5. mDNS (zeroconf)
         if progress_cb:
-            progress_cb("Scansione servizi mDNS / Bonjour (zeroconf)...", 25)
+            progress_cb(t('Scansione servizi mDNS / Bonjour (zeroconf)...'), 25)
         mdns_results = self._discover_mdns_services(timeout=0.6)
         for m_ip, m_host in mdns_results.items():
             record_candidate(m_ip, "mDNS (zeroconf)", hostname=m_host)
@@ -1540,7 +1542,7 @@ class LanScanner:
         # 6. Sweep TCP subnet locale
         if not quick_scan and this_ip and p_if.get("netmask"):
             if progress_cb:
-                progress_cb("Sweep TCP porte standard su subnet locale...", 30)
+                progress_cb(t('Sweep TCP porte standard su subnet locale...'), 30)
             sweep_hosts = self.sweep_local_subnet(this_ip, p_if.get("netmask"))
             for s in sweep_hosts:
                 record_candidate(s.get("ip"), "Sweep TCP", hostname=s.get("hostname"))
