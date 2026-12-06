@@ -1,5 +1,5 @@
 """
-Viste e formattatori per la TUI di NetProbe.
+Viste e formattatori per la TUI di NetProbe, la suite di Hai Network.
 Genera le righe testuali formattate con attributi per ogni scheda:
 1. Panoramica & LAN (Hardware, Wi-Fi/Eth, DHCP/DNS, WAN, NAT, Dispositivi LAN)
 2. Mezzo Fisico (Stime, Modello Bayesiano, Hop BNG, Access Profile, BDP, MOS, Idoneità)
@@ -10,6 +10,7 @@ Genera le righe testuali formattate con attributi per ogni scheda:
 
 import json
 from typing import Dict, Any, List, Tuple, Optional
+from core.access_performance import WIFI_CLASSIFICATION_NOTE
 from core.peering_presence import (
     PRESENCE_REGIONS, PRESENCE_TITLES, access_asn, exchange_row, facility_row,
     format_presence_rows, network_identity, presence_display, presence_notes,
@@ -400,6 +401,11 @@ def format_physical_medium(data: Dict[str, Any]) -> List[Tuple[str, str]]:
     conf = phys.get("confidence_pct", 0.0)
     lines.append((f" Mezzo Fisico Ultimo Miglio : {display_med}", "bold_green"))
     lines.append((f" Indice di Confidenza Modello: {conf:.1f}%", "bold_white"))
+    lines.append((f" {WIFI_CLASSIFICATION_NOTE}", "dim"))
+    access_summary = (est.get("access_performance") or {}).get("summary") or []
+    if access_summary:
+        lines.append((" Condizioni di accesso e prestazioni", "bold_yellow"))
+        lines.extend((f"  {line}", "normal") for line in access_summary)
     lines.append(("", "normal"))
 
     # Valutazione sintetica & Rationale
@@ -865,14 +871,14 @@ def format_raw_json(data: Dict[str, Any]) -> List[Tuple[str, str]]:
 # MODERN TEXTUAL RESPONSIVE VIEWS & REACTIVE WIDGETS
 # ==============================================================================
 
+from rich.style import Style
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.widget import Widget
 from textual.widgets import Label, Static, DataTable
 from textual.containers import Vertical, Horizontal, Container, VerticalScroll
 from textual.reactive import reactive
 
-from rich.style import Style
-from rich.text import Text
 
 def _make_kv(key: str, val: Any = "-", unit: str = "", val_id: Optional[str] = None, val_class: str = "kv-val") -> Horizontal:
     """Crea una riga orizzontale chiave-valore per le card Textual."""
@@ -893,7 +899,7 @@ class DashboardView(VerticalScroll):
 
     def compose(self) -> ComposeResult:
         with Container(id="dash-empty"):
-            yield Label("›  NetProbe - PRONTO", id="empty-state-title")
+            yield Label("›  NetProbe · Hai Network · PRONTO", id="empty-state-title")
             yield Label("Nessuna scansione presente. Premi [› Avvia Scansione Completa] (o tasto Spazio) per avviare l'analisi.", id="empty-state-subtitle")
 
         with Container(id="dash-content"):
@@ -1476,8 +1482,13 @@ class MediumView(VerticalScroll):
             yield _make_kv("Mezzo Fisico Previsto", val_id="med-predicted", val_class="kv-val-green")
             yield _make_kv("Indice di Confidenza Modello", val_id="med-conf")
             yield _make_kv("Ripartizione Punteggi Tecnologie", val_id="med-scores")
+            yield Label(WIFI_CLASSIFICATION_NOTE, classes="rationale-bullet")
             yield Label("Evidenze e Contributi di Punteggio:", classes="sub-title")
             yield Label("-", id="med-rationale", classes="rationale-bullet")
+
+        with Container(classes="card"):
+            yield Label("›  CONDIZIONI DI ACCESSO E PRESTAZIONI", classes="card-title")
+            yield Label("-", id="med-access-performance", classes="rationale-bullet", markup=False)
 
         with Container(classes="card"):
             yield Label("›  PARAMETRI DI ACCESSO HOP 2 (BNG / FIRST HOP PROVIDER)", classes="card-title")
@@ -1530,6 +1541,9 @@ class MediumView(VerticalScroll):
 
         rat = phys.get("rationale") or []
         self.query_one("#med-rationale", Label).update("\n".join(f"• {r}" for r in rat) if rat else "Nessuna evidenza registrata")
+
+        access_summary = (est.get("access_performance") or {}).get("summary") or []
+        self.query_one("#med-access-performance", Label).update("\n".join(access_summary) or "-")
 
         ixp = data.get("ixp") or {}
         bng = ixp.get("hop2_bng") or {}

@@ -685,6 +685,18 @@ function renderModels(est, ixp) {
   document.getElementById("model-medium-name").innerHTML = `<span class="badge badge-cyan" style="font-size: 13px;">${displayMedium}</span>`;
   document.getElementById("model-medium-conf").textContent = med.confidence_pct == null ? "N/D" : `${med.confidence_pct}% di affidabilità`;
 
+  const accessList = document.getElementById("model-access-performance");
+  if (accessList) {
+    const summary = (est.access_performance || {}).summary || [];
+    document.getElementById("model-access-performance-row").hidden = !summary.length;
+    accessList.textContent = "";
+    for (const line of summary) {
+      const item = document.createElement("li");
+      item.textContent = line;
+      accessList.append(item);
+    }
+  }
+
   const altsEl = document.getElementById("model-medium-alternatives");
   if (altsEl) {
     const alts = med.alternatives || [];

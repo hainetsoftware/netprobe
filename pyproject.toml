@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "netprobe"
 version = "3.1.0"
-description = "Advanced LAN & Internet Intelligence and Physical Estimation Suite"
+description = "LAN and internet diagnostics by Hai Network"
 readme = "README.md"
 requires-python = ">=3.8.1"
 dependencies = [

@@ -1,5 +1,5 @@
 """
-Modulo TUI (Terminal User Interface) interattiva per NetProbe.
+Modulo TUI (Terminal User Interface) interattiva per NetProbe di Hai Network.
 Fornisce una dashboard moderna Textual a schermo intero con layout responsive e reactive state.
 """
 

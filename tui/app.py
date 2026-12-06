@@ -1,5 +1,5 @@
 """
-Applicazione principale TUI moderna Textual per NetProbe.
+Applicazione principale TUI moderna Textual per NetProbe di Hai Network.
 Fornisce una dashboard reattiva, resiliente al ridimensionamento e navigabile a schede.
 Supporta esecuzione asincrona non-bloccante tramite worker background thread.
 """
@@ -73,9 +73,9 @@ THEME_CYCLE: List[Tuple[str, str, str]] = [
 
 
 class NetProbeTUIApp(App):
-    """Applicazione TUI moderna Textual per NetProbe."""
+    """Applicazione TUI moderna Textual per NetProbe di Hai Network."""
 
-    TITLE = "NetProbe"
+    TITLE = "NetProbe · Hai Network"
     SUB_TITLE = "Advanced LAN & Internet Intelligence and Estimation Suite"
     CSS_PATH = "style.tcss"
     ENABLE_COMMAND_PALETTE = False

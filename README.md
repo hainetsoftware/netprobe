@@ -1,6 +1,7 @@
 # NetProbe
 
-**Network intelligence a colpo d'occhio nel tuo terminale.**  
+**La suite di diagnostica di rete di Hai Network per l’ecosistema `.hai`.**
+
 Analizza hardware LAN, switch connessi, peering IXP/PNI, bufferbloat e stima il mezzo fisico dell'ultimo miglio (FTTH, FTTC, FWA, 5G, Satellite) con modelli matematici e zero permessi di root.
 
 [![NetProbe CI](https://github.com/hainetsoftware/netprobe/actions/workflows/tests.yml/badge.svg)](https://github.com/hainetsoftware/netprobe/actions/workflows/tests.yml)
@@ -36,6 +37,8 @@ Funziona senza permessi di root (`rootless`) e sfrutta la libreria standard di P
 -  **Peering IXP & PNI**: Riconosce i punti di interscambio internet (MIX Milano, NaMeX Roma, VSIX, DE-CIX, AMS-IX) e i Direct PNI (Private Network Interconnect) verso reti Anycast (Cloudflare, Google, Sparkle AS6762).
 -  **Efficienza Routing Ottico**: Calcola il ritardo dielettrico teorico della luce in fibra ($204.000\text{ km/s}$) confrontandolo con il percorso reale verso l'hub metropolitano.
 -  **Stima Mezzo Fisico Ultimo Miglio**: Classificatore probabilistico ed euristico spiegabile che distingue **FTTH GPON/XGS-PON**, **FTTC / VDSL2**, **FWA**, **4G/5G Hotspot** e **Satellite** (Starlink/GEO), con veti deterministici sulle barriere fisiche di upload e download.
+
+**Limite noto.** Un segnale Wi-Fi debole può alterare le misure e far stimare in modo errato il mezzo fisico dell’ultimo miglio.
 
 ---
 
@@ -105,7 +108,7 @@ python3 tools/replay.py tests/fixtures/real_ethernet_run1.json
 <a name="-english"></a>
 # English
 
-**NetProbe** is an interactive, rootless network intelligence and diagnostics suite designed for modern terminals. Inspired by tools like *Claude Code* and *htop*, it brings deep network insights right to your screen with zero required configuration.
+**NetProbe** is Hai Network’s interactive, rootless network diagnostics suite for the `.hai` ecosystem. Inspired by tools like *Claude Code* and *htop*, it brings deep network insights right to your screen with zero required configuration.
 
 ```bash
 # Launch interactive TUI directly
@@ -123,6 +126,8 @@ python3 tools/replay.py tests/fixtures/real_ethernet_run1.json
 -  **IXP & Direct PNI Intelligence**: Pinpoints major interconnection hubs (MIX Milan, NaMeX Rome, DE-CIX, AMS-IX) and Private Network Interconnects (PNI) to Anycast networks (Cloudflare, Google, Sparkle AS6762).
 -  **Optical Path Efficiency**: Estimates the theoretical speed-of-light delay in dielectric fiber ($204,000\text{ km/s}$) and compares it to real routing hops.
 -  **Physical Transmission Medium Classifier**: Explainable Bayesian/heuristic engine distinguishing **FTTH GPON/XGS-PON**, **FTTC / VDSL2**, **FWA**, **4G/5G Hotspots**, and **Satellite** (Starlink/GEO), enforced with deterministic physical rate vetoes.
+
+**Known limitation.** A weak Wi-Fi signal can affect the measurements and lead NetProbe to misidentify the last-mile connection type.
 
 ---
 
@@ -203,6 +208,14 @@ evidence comes from a PeeringDB network-to-facility record and PoP evidence
 comes from an explicit operator announcement. The view shows gaps and failed
 sources alongside available records.
 API relationships follow the [PeeringDB API documentation](https://www.peeringdb.com/apidocs/).
+
+`estimations.access_performance` relates Wi-Fi, Ethernet, and available modem telemetry
+to the latency, jitter, percentiles, and throughput measured during the same scan.
+On Linux, NetProbe reads extended radio measurements already available through
+ModemManager for the active modem interface. A tethered device may expose only its
+Wi-Fi or USB link. Cellular telemetry in `lan.cellular` or `wan.cellular` can supply
+`rsrp_dbm`, `rsrq_db`, `snr_db`, and `sinr_db`. Compare repeated scans under different
+link conditions to see how the measurements change.
 
 `optical_routing.copp_clamped` flags RTT inversions sanitized with dedicated pings
 and downstream bounds from the selected path. `raw_hub_rtt_ms` preserves the original

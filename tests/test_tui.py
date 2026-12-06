@@ -4,6 +4,7 @@ Verifica che tutte le viste formattino correttamente l'intero dataset diagnostic
 senza perdita di dati, errori di formattazione o eccezioni su dati reali o parziali.
 """
 
+import copy
 import os
 import json
 import unittest
@@ -237,7 +238,7 @@ class TestTextualTUIApp(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tc.active, "tab-dashboard")
 
             empty_lbl = app.query_one("#empty-state-title", Label)
-            self.assertEqual(str(empty_lbl.render()), "›  NetProbe - PRONTO")
+            self.assertEqual(str(empty_lbl.render()), "›  NetProbe · Hai Network · PRONTO")
 
             btn_full = app.query_one("#btn-full", Button)
             self.assertFalse(btn_full.disabled)
@@ -429,7 +430,6 @@ class TestTextualTUIApp(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
 
     async def test_dashboard_system_header_uses_report_fields(self):
-        import copy
         from tui.app import NetProbeTUIApp
         from textual.widgets import Label
 
@@ -446,12 +446,20 @@ class TestTextualTUIApp(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('(-)', str(label.content))
 
     async def test_tui_data_population(self):
-        """Verifica che i dati popolino metriche, Wi-Fi, Ethernet e tutte le 5 DataTable."""
+        """Verifica la visualizzazione di metriche e tabelle diagnostiche."""
         from tui.app import NetProbeTUIApp
         from textual.widgets import DataTable, Label
 
         # Test con dati Ethernet
-        app_eth = NetProbeTUIApp(initial_data=self.eth_data, auto_scan=False)
+        data = copy.deepcopy(self.eth_data)
+        participants = [{"asn": 6762, "name": "Telecom Italia Sparkle", "relationship": "affiliate"}]
+        data["ixp"]["peeringdb_exchange_groups"] = {
+            "italy": [{"name": "DE-CIX Palermo", "city": "Palermo", "country": "IT", "participants": participants}],
+            "europe": [{"name": "LINX LON1", "city": "London", "country": "GB", "participants": participants}],
+            "world": [{"name": "Equinix Ashburn", "city": "Ashburn", "country": "US", "participants": participants}],
+        }
+        data["estimations"]["access_performance"] = {"summary": ["Ethernet · Velocità negoziata 1000 Mbps"]}
+        app_eth = NetProbeTUIApp(initial_data=data, auto_scan=False)
         async with app_eth.run_test() as pilot:
             # Dashboard
             med_lbl = app_eth.query_one("#dash-medium-title", Label)
@@ -480,11 +488,18 @@ class TestTextualTUIApp(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(t_hops.row_count, 1)
             self.assertTrue(t_hops.can_focus)
 
-            t_peering = app_eth.query_one("#table-peeringdb", DataTable)
-            self.assertEqual(t_peering.row_count, 0)
-            self.assertFalse(t_peering.display)
-            gap = app_eth.query_one("#gap-table-peeringdb", Label)
-            self.assertIn("Nessun dato su adesioni IXP", str(gap.content))
+            for table_id, exchange in (("table-peeringdb", "DE-CIX Palermo"),
+                                       ("table-peeringdb-europe", "LINX LON1"),
+                                       ("table-peeringdb-world", "Equinix Ashburn")):
+                table = app_eth.query_one(f"#{table_id}", DataTable)
+                self.assertEqual(table.row_count, 1)
+                row = table.get_row_at(0)
+                self.assertEqual(str(row[0]), exchange)
+                self.assertEqual(str(row[3]), "AS6762 Telecom Italia Sparkle (affiliata)")
+                self.assertTrue(table.can_focus)
+
+            summary = app_eth.query_one("#med-access-performance", Label)
+            self.assertIn("Velocità negoziata 1000 Mbps", str(summary.render()))
 
             t_devs = app_eth.query_one("#table-devices", DataTable)
             self.assertGreaterEqual(t_devs.row_count, 1)

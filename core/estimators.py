@@ -12,6 +12,7 @@ import ipaddress
 import re
 import statistics
 from typing import Dict, Any, Optional, List
+from core.access_performance import analyze_access_performance
 from core.oui_data import is_locally_administered_mac
 from core.path_latency import bound_path_rtts, min_rtt
 
@@ -107,6 +108,7 @@ class NetworkEstimator:
         return {
             "physical_medium": physical_medium,
             "measurement_quality": physical_medium.get("measurement_quality"),
+            "access_performance": analyze_access_performance(lan_data, wan_data, perf_data, physical_medium),
             "optical_routing": optical_routing,
             "bandwidth_delay_product": bdp,
             "voice_quality_mos": mos,

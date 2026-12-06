@@ -1,5 +1,5 @@
 """
-Interfaccia utente da riga di comando (CLI) per NetProbe.
+Interfaccia utente da riga di comando (CLI) per NetProbe di Hai Network.
 Fornisce output a colori ANSI, tabelle Unicode, formattazione dati ad alta leggibilità
 e riepiloghi visuali delle stime di rete.
 """
@@ -7,6 +7,7 @@ e riepiloghi visuali delle stime di rete.
 import sys
 import os
 from typing import Dict, Any, List
+from core.access_performance import WIFI_CLASSIFICATION_NOTE
 from core.peering_presence import format_presence_rows
 from core.system_info import format_system_header
 
@@ -52,7 +53,7 @@ class TerminalUI:
 
     def print_banner(self, system_info: Dict[str, Any]):
         """Stampa il banner di benvenuto dell'applicazione."""
-        print(f"\n{self.BOLD}NetProbe{self.RESET}")
+        print(f"\n{self.BOLD}NetProbe · Hai Network{self.RESET}")
         print(f"{self.DIM}Advanced LAN & Internet Intelligence and Estimation Suite{self.RESET}")
         print(f"{self.DIM}{'─' * 78}{self.RESET}")
         root_badge = f"{self.BRIGHT_RED}[ELEVATED/ROOT]{self.RESET}" if system_info.get("is_root") else f"{self.DIM}[USER MODE]{self.RESET}"
@@ -425,6 +426,7 @@ class TerminalUI:
         med = est.get("physical_medium", {})
         display_med = med.get("verdict_label") or med.get("predicted_medium") or "N/D"
         self.print_kv("Mezzo Fisico Ultimo Miglio", f"{self.BOLD}{display_med}{self.RESET}", highlight=True)
+        print(f"  {self.DIM}{WIFI_CLASSIFICATION_NOTE}{self.RESET}")
         conf = med.get("confidence_pct")
         self.print_kv("Indice di Confidenza Modello", "N/D" if conf is None else f"{conf}%")
         alts = med.get("alternatives", [])
@@ -448,6 +450,13 @@ class TerminalUI:
         for r in med.get("rationale", []):
             print(f"    {self.DIM}↳ {r}{self.RESET}")
         print()
+
+        access_summary = (est.get("access_performance") or {}).get("summary") or []
+        if access_summary:
+            self.print_section_header("Condizioni di accesso e prestazioni")
+            for line in access_summary:
+                print(f"  {line}")
+            print()
 
         # Profilo Latenza Salto per Salto (Access Profile - Non calibrato)
         ixp = full_data.get("ixp", {})
@@ -538,6 +547,13 @@ class TerminalUI:
                 print(f"    • {t_lbl:<20} -> {tv.get('target_ip'):<15} {t_rtt:<10} [{tv.get('exit_pop')}] {tv.get('handoff_carrier')}")
         print()
 
+        for line, style in format_presence_rows(full_data.get("wan") or {}, ixp):
+            if style == "bold_yellow":
+                self.print_section_header(line)
+            else:
+                print(f"  {line}")
+        print()
+
         # BDP & Buffer TCP
         bdp = est.get("bandwidth_delay_product", {})
         if bdp.get("bdp_bytes") is None:
@@ -547,13 +563,6 @@ class TerminalUI:
         else:
             self.print_kv("Bandwidth-Delay Product (BDP)", f"{bdp.get('bdp_kb')} KB ({bdp.get('bdp_bytes')} bytes)")
             self.print_kv("Finestra TCP Consigliata (Socket Buffer)", f"{bdp.get('recommended_tcp_window_kb')} KB")
-        for line, style in format_presence_rows(full_data.get("wan") or {}, ixp):
-            if style == "bold_yellow":
-                self.print_section_header(line)
-            else:
-                print(f"  {line}")
-        print()
-
         print()
 
         # MOS ITU-T G.107

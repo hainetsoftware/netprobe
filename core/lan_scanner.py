@@ -243,6 +243,12 @@ class LanScanner:
             "parsed_count": eui_count
         }
 
+        cellular = {}
+        if active_iface and active_type != "Wi-Fi":
+            get_cellular = getattr(self.adapter, "get_cellular_details", None)
+            if get_cellular:
+                cellular = get_cellular(active_iface)
+
         return {
             "interface_type": active_type,
             "primary_interface_name": active_iface,
@@ -251,6 +257,7 @@ class LanScanner:
             "gateway": gateway_info,
             "wifi": wifi_info,
             "ethernet": ethernet_info,
+            **({"cellular": cellular} if cellular else {}),
             "dhcp": dhcp_info,
             "dns": dns_info,
             "dns_benchmark": dns_benchmark,

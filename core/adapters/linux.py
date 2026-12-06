@@ -5,6 +5,7 @@ Estrae parametri di rete, interfacce, Wi-Fi, routing, DHCP e vicinato tramite co
 
 import os
 import re
+import shutil
 from typing import Dict, List, Any, Optional, Tuple
 
 from core.adapters.base import OSAdapter
@@ -84,6 +85,43 @@ class LinuxAdapter(OSAdapter):
                     return dev
 
         return None
+
+    def get_cellular_details(self, iface_name: str) -> Dict[str, Any]:
+        """Read cached extended radio measurements for the modem carrying this route."""
+        if not iface_name or not shutil.which("mmcli"):
+            return {}
+        code, output, _ = run_cmd(["mmcli", "--list-modems", "-K"], timeout=1.0)
+        if code != 0:
+            return {}
+        for modem in re.findall(r"/org/freedesktop/ModemManager1/Modem/(\d+)", output):
+            command = ["mmcli", "-m", modem, "-K"]
+            code, details, _ = run_cmd(command, timeout=1.0)
+            if code != 0:
+                continue
+            ports = re.findall(r"^modem\.generic\.ports\.value\[\d+\]\s*:\s*(\S+) \(net\)\s*$",
+                               details, flags=re.M)
+            if iface_name not in ports:
+                continue
+            result = {"interface": iface_name, "source": "modemmanager"}
+            code, signal, _ = run_cmd([*command, "--signal-get"], timeout=1.0)
+            if code != 0:
+                return result
+            measurements = {"5g": {}, "lte": {}}
+            keys = {"rsrp": "rsrp_dbm", "rsrq": "rsrq_db", "snr": "snr_db"}
+            for technology, metric, value in re.findall(
+                r"^modem\.signal\.(5g|lte)\.(rsrp|rsrq|snr)\s*:\s*(-?\d+(?:\.\d+)?)",
+                signal, flags=re.M
+            ):
+                measurements[technology][keys[metric]] = float(value)
+            # Keep each observation with its radio technology, preferring measured RSRP.
+            for technology, values in measurements.items():
+                if "rsrp_dbm" in values:
+                    return {**result, "technology": technology.upper(), **values}
+            for technology, values in measurements.items():
+                if values:
+                    return {**result, "technology": technology.upper(), **values}
+            return result
+        return {}
 
     def get_interface_mac(self, iface_name: str) -> Optional[str]:
         if not iface_name:
