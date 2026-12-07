@@ -552,8 +552,8 @@ class TestTextualTUIApp(unittest.IsolatedAsyncioTestCase):
         app = NetProbeTUIApp(initial_data=self.eth_data, auto_scan=False)
         async with app.run_test(size=(120, 40)) as pilot:
             expected_keywords = [
-                "Sintesi", "Wi-Fi", "Ethernet", "LAN", "WAN",
-                "Performance", "Mezzo Fisico", "IXP", "Dispositivi"
+                "1 Sintesi", "2 Wi-Fi", "3 Ethernet", "4 LAN", "5 WAN",
+                "6 Prest.", "7 Mezzo", "8 IXP", "9 Dispositivi"
             ]
             for idx, keyword in enumerate(expected_keywords, start=1):
                 getattr(app, f"action_tab_{idx}")()

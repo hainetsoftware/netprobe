@@ -5,7 +5,7 @@ Supporta esecuzione asincrona non-bloccante tramite worker background thread.
 """
 
 from core.i18n import t
-from ui.localization import localize_bindings
+from ui.localization import localize_bindings, theme_label
 
 import os
 import sys
@@ -14,9 +14,9 @@ import json
 import sqlite3
 import logging
 from core.ingestion import ingest_report
-from core.storage import StorageManager
+from core.storage import StorageManager, THEMES
 from ui.menu import ManagementMenu
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any, List
 
 from rich.console import Group
 from rich.text import Text
@@ -62,16 +62,20 @@ TAB_IDS: List[str] = [
 
 CUSTOM_THEMES: List[Theme] = [
     Theme(name="midnight-slate", primary="#9bb8ce", secondary="#718ba3", accent="#9bb8ce",
-          foreground="#f1f5f9", background="#0b0f17", surface="#131b26", panel="#202d3d", dark=True),
+          foreground="#f1f5f9", background="#0b0f17", surface="#131b26", panel="#202d3d",
+          success="#54c78a", warning="#f5ba56", error="#f08d91", dark=True),
     Theme(name="monochrome-light", primary="#303030", secondary="#505050", accent="#202020",
           foreground="#111111", background="#ffffff", surface="#f2f2f2", panel="#e2e2e2", dark=False),
     Theme(name="oled-black", primary="#b8c8d8", secondary="#8999aa", accent="#ffffff",
           foreground="#eeeeee", background="#000000", surface="#000000", panel="#101010", dark=True),
     Theme(name="nordic-frost", primary="#88c0d0", secondary="#81a1c1", accent="#8fbcbb",
           foreground="#eceff4", background="#2e3440", surface="#3b4252", panel="#434c5e", dark=True),
-]
-THEME_CYCLE: List[Tuple[str, str, str]] = [
-    (theme.name, "theme-" + theme.name, theme.name) for theme in CUSTOM_THEMES
+    Theme(name="daylight-paper", primary="#0369a1", secondary="#334155", accent="#0284c7",
+          foreground="#0f172a", background="#f8fafc", surface="#ffffff", panel="#cbd5e1",
+          success="#15803d", warning="#b45309", error="#b91c1c", dark=False),
+    Theme(name="obsidian-contrast", primary="#38bdf8", secondary="#cbd5e1", accent="#fbbf24",
+          foreground="#ffffff", background="#000000", surface="#0a0e14", panel="#334155",
+          success="#4ade80", warning="#facc15", error="#f87171", dark=True),
 ]
 
 
@@ -85,9 +89,9 @@ class NetProbeTUIApp(App):
 
     BINDINGS = [
         Binding("q", "quit", 'Esci'),
-        Binding("space", "start_full_scan", 'Scansione Completa'),
+        Binding("space", "start_full_scan", 'Completa'),
         Binding("s", "start_full_scan", 'Completa', show=False),
-        Binding("r", "start_quick_scan", 'Scansione Rapida'),
+        Binding("r", "start_quick_scan", 'Rapida'),
         Binding("e", "export_report", 'Esporta'),
         Binding("m", "management", 'Gestione'),
         Binding("M", "management", 'Gestione', show=False),
@@ -133,44 +137,44 @@ class NetProbeTUIApp(App):
         self._scan_quick = False
         self._scan_status_message = ""
         self._scan_progress = 0
-        self._theme_index = 0
         for custom_theme in CUSTOM_THEMES:
             self.register_theme(custom_theme)
         try:
-            self.theme = self.storage.get_theme() if self.storage else THEME_CYCLE[0][0]
+            self.theme = self.storage.get_theme() if self.storage else THEMES[0]
         except Exception as error:
             logging.getLogger(__name__).debug("Telemetry theme unavailable: %s", error)
-            self.theme = THEME_CYCLE[0][0]
+            self.theme = THEMES[0]
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         with Container(id="hero-bar"):
             with Horizontal(id="action-buttons"):
-                yield Button(t('Completa'), id="btn-full")
-                yield Button(t('Rapida'), id="btn-quick")
+                yield Button(f"▶ {t('Completa')}", id="btn-full", classes="scan-button")
+                yield Button(f"⚡ {t('Rapida')}", id="btn-quick", classes="scan-button")
+                yield Label("", id="interface-badge", markup=False)
             with Vertical(id="status-container"):
                 with Horizontal(id="status-row"):
                     yield Label(t("Pronto. Seleziona un'azione per iniziare."), id="status-label", markup=False)
                     yield Label("", id="status-eta", markup=False)
                 yield ProgressBar(id="progress-bar", total=100, show_eta=False)
         with TabbedContent(id="tabs"):
-            with TabPane(t('› Sintesi'), id="tab-dashboard"):
+            with TabPane(f"1 {t('Sintesi')}", id="tab-dashboard"):
                 yield DashboardView(id="view-dashboard")
-            with TabPane(t('› Wi-Fi Wireless'), id="tab-wifi"):
+            with TabPane("2 Wi-Fi", id="tab-wifi"):
                 yield WifiView(id="view-wifi")
-            with TabPane("› Ethernet & Switch", id="tab-ethernet"):
+            with TabPane("3 Ethernet", id="tab-ethernet"):
                 yield EthernetView(id="view-ethernet")
-            with TabPane(t('› LAN & Rete Locale'), id="tab-lan"):
+            with TabPane("4 LAN", id="tab-lan"):
                 yield LanView(id="view-lan")
-            with TabPane(t('› WAN & Sicurezza'), id="tab-wan"):
+            with TabPane("5 WAN", id="tab-wan"):
                 yield WanView(id="view-wan")
-            with TabPane(t('› Performance & Banda'), id="tab-performance"):
+            with TabPane(f"6 {t('Perf.')}", id="tab-performance"):
                 yield PerformanceView(id="view-performance")
-            with TabPane(t('› Mezzo Fisico & Salti'), id="tab-medium"):
+            with TabPane(f"7 {t('Mezzo')}", id="tab-medium"):
                 yield MediumView(id="view-medium")
-            with TabPane(t('› IXP & Routing Ottico'), id="tab-ixp"):
+            with TabPane("8 IXP", id="tab-ixp"):
                 yield IxpView(id="view-ixp")
-            with TabPane(t('› Dispositivi LAN'), id="tab-devices"):
+            with TabPane(f"9 {t('Dispositivi')}", id="tab-devices"):
                 yield DevicesView(id="view-devices")
         yield Footer()
 
@@ -182,16 +186,8 @@ class NetProbeTUIApp(App):
             self.action_start_full_scan()
 
     def watch_theme(self, theme_name: str) -> None:
-        all_theme_classes = [cls for _, cls, _ in THEME_CYCLE]
-        for cls in all_theme_classes:
-            self.remove_class(cls)
-        matched_class = f"theme-{theme_name}"
-        for idx, (t_id, t_cls, _) in enumerate(THEME_CYCLE):
-            if t_id == theme_name:
-                matched_class = t_cls
-                self._theme_index = idx
-                break
-        self.add_class(matched_class)
+        for theme in THEMES:
+            self.set_class(theme == theme_name, f"theme-{theme}")
         self.refresh_css(animate=False)
 
     def action_management(self) -> None:
@@ -203,19 +199,18 @@ class NetProbeTUIApp(App):
             self.notify(t('Cache non disponibile: ') + str(self.cache_error), severity="warning")
 
     def action_toggle_theme(self) -> None:
-        self._theme_index = (self._theme_index + 1) % len(THEME_CYCLE)
-        theme_id, theme_cls, theme_label = THEME_CYCLE[self._theme_index]
+        current_index = THEMES.index(self.theme) if self.theme in THEMES else -1
+        theme_id = THEMES[(current_index + 1) % len(THEMES)]
         if self.storage:
             try:
                 self.storage.set_theme(theme_id)
             except (OSError, sqlite3.Error) as error:
-                self.notify(str(error), severity="warning")
+                self.notify(t('[FAIL] Could not save theme: {0}', error), severity="warning")
                 return
         self.theme = theme_id
-        try:
-            self.query_one("#status-label", Label).update(t('› Tema grafico attivo: {0}', theme_label))
-        except Exception:
-            pass
+        status = self.query("#status-label")
+        if status and not self.is_scanning:
+            status.first(Label).update(t('› Tema grafico attivo: {0}', theme_label(theme_id)))
 
     def action_previous_tab(self) -> None:
         tc = self.query_one(TabbedContent)
@@ -441,6 +436,7 @@ class NetProbeTUIApp(App):
             self.scan_start_time = time.monotonic()
         self.query_one("#btn-full", Button).disabled = True
         self.query_one("#btn-quick", Button).disabled = True
+        self.query_one("#status-container").set_classes("scanning")
         scan_type = t('Rapida') if quick else t('Completa')
         self._scan_status_message = t('Avvio scansione di rete {0}...', scan_type)
         self._scan_progress = 5
@@ -464,6 +460,7 @@ class NetProbeTUIApp(App):
         self._apply_scan_data(report)
         self.query_one("#btn-full", Button).disabled = False
         self.query_one("#btn-quick", Button).disabled = False
+        self.query_one("#status-container").set_classes("scan-complete")
         self.query_one("#status-label", Label).update(
             t('[OK] COMPLETATO — Scansione completata in {0}', self._format_duration(elapsed))
         )
@@ -476,6 +473,7 @@ class NetProbeTUIApp(App):
         self.is_scanning = False
         self.query_one("#btn-full", Button).disabled = False
         self.query_one("#btn-quick", Button).disabled = False
+        self.query_one("#status-container").set_classes("scan-failed")
         self.query_one("#status-label", Label).update(t('[FAIL] Errore durante la scansione: {0}', err_msg))
         self.query_one("#status-eta", Label).display = False
         self.notify(t('Errore scansione: {0}', err_msg), title=self.TITLE, severity="error")
@@ -484,6 +482,14 @@ class NetProbeTUIApp(App):
         self._stop_scan_timer()
 
     def _apply_scan_data(self, report: Dict[str, Any]):
+        lan = report.get("lan") or {}
+        interface = lan.get("primary_interface") or {}
+        name = interface.get("name") or lan.get("primary_interface_name")
+        kind = lan.get("interface_type") or interface.get("type")
+        badge_text = " · ".join(str(value) for value in (name, t(kind) if kind else None, interface.get("ipv4")) if value)
+        badge = self.query_one("#interface-badge", Label)
+        badge.update(Group(Text(badge_text, no_wrap=True, overflow="ellipsis", justify="right")))
+        badge.display = bool(name)
         self.query_one("#view-dashboard", DashboardView).data = report
         self.query_one("#view-wifi", WifiView).data = report
         self.query_one("#view-ethernet", EthernetView).data = report

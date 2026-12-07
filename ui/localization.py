@@ -3,6 +3,19 @@ from dataclasses import replace
 
 from core.i18n import t
 
+THEME_LABELS = {
+    'midnight-slate': 'Midnight Slate',
+    'monochrome-light': 'Monochrome Light',
+    'oled-black': 'OLED Black',
+    'nordic-frost': 'Nordic Frost',
+    'daylight-paper': 'Daylight Paper',
+    'obsidian-contrast': 'High-Contrast Dark',
+}
+
+
+def theme_label(theme):
+    return t(THEME_LABELS[theme])
+
 
 def localize_bindings(widget):
     bindings = widget._bindings

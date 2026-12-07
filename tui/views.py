@@ -890,7 +890,7 @@ def _make_kv(key: str, val: Any = "-", unit: str = "", val_id: Optional[str] = N
         v_str = f"{v_str} {unit}"
     lbl_val = Label(v_str, id=val_id, classes=val_class) if val_id else Label(v_str, classes=val_class)
     return Horizontal(
-        Label(f"• {key:<34} :", classes="kv-key"),
+        Label(f"• {key}:", classes="kv-key"),
         lbl_val,
         classes="kv-row"
     )
@@ -901,17 +901,17 @@ class DashboardView(VerticalScroll):
     data = reactive(None)
 
     def compose(self) -> ComposeResult:
-        with Container(id="dash-empty"):
+        with Container(id="dash-empty", classes="card"):
             yield Label(tr('›  NetProbe · Hai Network · PRONTO'), id="empty-state-title")
             yield Label(tr("Nessuna scansione presente. Premi [› Avvia Scansione Completa] (o tasto Spazio) per avviare l'analisi."), id="empty-state-subtitle")
 
         with Container(id="dash-content"):
-            with Container(classes="card"):
+            with Container(id="dash-system", classes="card"):
                 yield Label(tr('›  SISTEMA & INTERFACCIA ATTIVA'), classes="card-title")
                 yield Label("-", id="dash-sys-label", markup=False)
 
             with Horizontal(classes="hero-metric-row"):
-                with Container(classes="hero-card"):
+                with Container(classes="hero-card signal-success"):
                     yield Label(tr('› MEZZO FISICO (Stima)'), classes="card-title-emerald")
                     yield Label("-", id="dash-medium-title", classes="hero-value")
                     yield Label("-", id="dash-medium-conf")
@@ -923,10 +923,10 @@ class DashboardView(VerticalScroll):
                     yield Label("-", id="dash-speed-ul")
                     yield Label("-", id="dash-speed-server", classes="hero-subtitle")
 
-                with Container(classes="hero-card"):
+                with Container(classes="hero-card signal-warning"):
                     yield Label(tr('› LATENZA & BUFFERBLOAT'), classes="card-title-amber")
                     yield Label("-", id="dash-bb-title", classes="hero-value")
-                    yield Label("-", id="dash-bb-grade")
+                    yield Label("-", id="dash-bb-grade", classes="grade-badge")
                     yield Label("-", id="dash-bb-deltas", classes="hero-subtitle")
 
             with Horizontal(classes="hero-metric-row"):
@@ -936,7 +936,7 @@ class DashboardView(VerticalScroll):
                     yield Label("-", id="dash-ixp-eff")
                     yield Label("-", id="dash-ixp-route", classes="hero-subtitle")
 
-                with Container(classes="hero-card"):
+                with Container(classes="hero-card signal-success"):
                     yield Label(tr('› QUALITÀ VOCALE & APPLICAZIONI'), classes="card-title-emerald")
                     yield Label("-", id="dash-voice-title", classes="hero-value")
                     yield Label("-", id="dash-app-gaming")

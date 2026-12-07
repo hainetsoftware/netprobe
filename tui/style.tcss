@@ -1,4 +1,4 @@
-/* NetProbe Modern Responsive TCSS Stylesheet */
+/* Signal Console */
 
 Screen {
     background: $background;
@@ -12,61 +12,88 @@ Header {
 }
 
 Footer {
+    height: 2;
     background: $surface;
-    color: $text-muted;
+    color: $text;
+    border-top: solid $panel;
 }
 
 #hero-bar {
-    dock: top;
     height: auto;
     background: $surface;
-    padding: 1 2;
+    padding: 0 1;
     border-bottom: solid $panel;
 }
 
 #action-buttons {
-    height: auto;
-    align: left middle;
+    height: 2;
 }
 
-Button {
+.scan-button {
     margin-right: 1;
-    min-width: 10;
+    min-width: 0;
     width: auto;
-    height: 3;
+    height: 1;
     border: none;
+    text-style: bold;
 }
 
 #btn-full {
-    background: $success-darken-1;
-    color: #ffffff;
-    text-style: bold;
-}
-#btn-full:hover {
     background: $success;
+    color: auto;
 }
 
 #btn-quick {
-    background: $secondary;
-    color: #ffffff;
-    text-style: bold;
+    background: $panel;
+    color: $text;
 }
-#btn-quick:hover {
+
+#btn-full:hover, #btn-full:focus,
+#btn-quick:hover, #btn-quick:focus {
     background: $primary;
+    color: auto;
+}
+
+#btn-full:focus, #btn-quick:focus {
+    text-style: bold underline;
+}
+
+#btn-full:disabled, #btn-quick:disabled {
+    background: $panel;
+    color: $text-muted;
+    text-opacity: 1;
+}
+
+#interface-badge {
+    width: 1fr;
+    height: 1;
+    text-align: right;
+    color: $primary;
+    text-style: bold;
+    padding: 0 1;
 }
 
 #status-container {
     height: auto;
-    margin-top: 1;
+    background: $background;
+    border-left: heavy $panel;
+    padding: 0 1;
+}
+
+#status-container.scanning {
+    border-left: heavy $primary;
+}
+
+#status-container.scan-complete {
+    border-left: heavy $success;
+}
+
+#status-container.scan-failed {
+    border-left: heavy $error;
 }
 
 #status-row {
     height: auto;
-}
-
-#status-label, #status-eta {
-    color: $text-muted;
-    text-style: italic;
 }
 
 #status-label {
@@ -75,17 +102,37 @@ Button {
     min-height: 1;
 }
 
+.scanning #status-label { color: $primary; }
+.scan-complete #status-label { color: $success; }
+.scan-failed #status-label { color: $error; }
+
 #status-eta {
     display: none;
     width: 28;
     height: 1;
     padding-left: 1;
     text-align: right;
+    color: $warning;
+    text-style: bold;
 }
 
 ProgressBar {
     width: 100%;
-    margin-top: 0;
+}
+
+ProgressBar Bar { width: 1fr; }
+ProgressBar PercentageStatus { color: $text; }
+ProgressBar Bar > .bar--bar {
+    color: $primary;
+    background: $panel;
+}
+.scanning ProgressBar Bar > .bar--bar { color: $success; }
+.scan-failed ProgressBar Bar > .bar--bar,
+.scan-failed ProgressBar Bar > .bar--complete { color: $error; }
+
+ProgressBar Bar > .bar--complete {
+    color: $success;
+    background: $panel;
 }
 
 TabbedContent {
@@ -116,7 +163,7 @@ Tab, ContentTab {
     height: 2;
     color: $text-muted;
     background: transparent;
-    padding: 0 2;
+    padding: 0 1 0 0;
     text-style: bold;
     border-bottom: none;
 }
@@ -129,23 +176,23 @@ Tab:hover, ContentTab:hover {
 
 Tab.-active, ContentTab.-active {
     height: 2;
-    color: $primary;
-    background: rgba(56, 189, 248, 0.12);
+    color: $text;
+    background: $panel;
     text-style: bold;
-    border-bottom: tall $primary;
+    border-bottom: tall $accent;
 }
 
 Tabs:focus .-active, Tabs:focus Tab.-active, Tabs:focus ContentTab.-active, Tabs > Tab:focus, Tabs > ContentTab:focus {
     height: 2;
-    color: $primary;
-    background: rgba(56, 189, 248, 0.18);
-    text-style: bold;
-    border-bottom: tall $primary;
+    color: $text;
+    background: $panel;
+    text-style: bold underline;
+    border-bottom: tall $warning;
 }
 
 TabPane {
     height: 1fr;
-    padding: 1 2;
+    padding: 1 1;
     overflow-y: auto;
     overflow-x: hidden;
     scrollbar-size-vertical: 1;
@@ -153,7 +200,7 @@ TabPane {
     background: $background;
 }
 
-VerticalScroll, .pane-scroll {
+TabPane VerticalScroll, .pane-scroll {
     height: 1fr;
     overflow-y: auto;
     overflow-x: hidden;
@@ -163,8 +210,9 @@ VerticalScroll, .pane-scroll {
 
 .card {
     background: $surface;
-    border: round $panel;
-    padding: 1 2;
+    border: solid $panel;
+    border-left: heavy $primary;
+    padding: 0 1;
     margin-bottom: 1;
     height: auto;
 }
@@ -200,28 +248,43 @@ VerticalScroll, .pane-scroll {
 
 .hero-card {
     background: $surface;
-    border: round $panel;
-    padding: 1 2;
+    border: solid $panel;
+    border-left: heavy $primary;
+    padding: 0 1;
     margin-right: 1;
     height: auto;
     width: 1fr;
 }
 
+.hero-card:last-of-type { margin-right: 0; }
+.hero-card.signal-success { border-left: heavy $success; }
+.hero-card.signal-warning { border-left: heavy $warning; }
+.hero-card Label, #dash-sys-label { width: 100%; }
+#dash-system .card-title,
+.hero-card .card-title,
+.hero-card .card-title-amber,
+.hero-card .card-title-emerald { margin-bottom: 0; }
+
 .hero-value {
     text-style: bold;
     color: $success;
-    margin: 1 0;
 }
 
 .hero-value-cyan {
     text-style: bold;
     color: $primary;
-    margin: 1 0;
 }
 
 .hero-subtitle {
     color: $text-muted;
     text-style: italic;
+}
+
+.hero-card .grade-badge {
+    width: auto;
+    max-width: 100%;
+    background: $warning 12%;
+    color: $warning;
 }
 
 .kv-row {
@@ -232,6 +295,7 @@ VerticalScroll, .pane-scroll {
 .kv-key {
     color: $text-muted;
     width: 36;
+    padding-right: 1;
 }
 
 .kv-val {
@@ -259,41 +323,11 @@ VerticalScroll, .pane-scroll {
     text-style: bold;
 }
 
-.badge {
-    padding: 0 1;
-    text-style: bold;
-    margin-right: 1;
-}
-
-.badge-green {
-    background: rgba(79, 133, 101, 0.12);
-    border: round rgba(79, 133, 101, 0.4);
-    color: $text;
-}
-
-.badge-amber {
-    background: rgba(166, 130, 65, 0.12);
-    border: round rgba(166, 130, 65, 0.4);
-    color: $text;
-}
-
-.badge-red {
-    background: rgba(171, 99, 105, 0.12);
-    border: round rgba(171, 99, 105, 0.4);
-    color: $text;
-}
-
-.badge-blue {
-    background: rgba(96, 131, 157, 0.12);
-    border: round rgba(96, 131, 157, 0.4);
-    color: $text;
-}
-
 DataTable {
     height: auto;
     max-height: 22;
     background: $surface;
-    border: round $panel;
+    border: solid $panel;
     min-width: 100%;
     margin: 1 0;
 }
@@ -304,8 +338,11 @@ DataTable > .datatable--header {
     text-style: bold;
 }
 
+DataTable > .datatable--odd-row { background: $background; }
+DataTable > .datatable--even-row { background: $surface; }
+
 DataTable:focus {
-    border: solid $primary;
+    border: solid $warning;
 }
 
 .rationale-bullet {
@@ -315,7 +352,8 @@ DataTable:focus {
 
 #empty-state-card {
     background: $surface;
-    border: round $panel;
+    border: solid $panel;
+    border-left: heavy $primary;
     padding: 1 2;
     margin: 1 0;
     text-align: center;

@@ -8,7 +8,8 @@ import secrets
 import sqlite3
 from contextlib import contextmanager
 
-THEMES = ('midnight-slate', 'monochrome-light', 'oled-black', 'nordic-frost')
+THEMES = ('midnight-slate', 'monochrome-light', 'oled-black', 'nordic-frost',
+          'daylight-paper', 'obsidian-contrast')
 
 
 def data_directory():
