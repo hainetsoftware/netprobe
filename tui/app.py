@@ -4,6 +4,7 @@ Fornisce una dashboard reattiva, resiliente al ridimensionamento e navigabile a 
 Supporta esecuzione asincrona non-bloccante tramite worker background thread.
 """
 
+from core.build_info import snapshot_token
 from core.i18n import t
 from ui.localization import localize_bindings, theme_label
 
@@ -23,6 +24,7 @@ from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.events import Resize
 from textual.theme import Theme
 from textual.widgets import Header, Footer, TabbedContent, TabPane, Button, ProgressBar, Label, DataTable
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
@@ -77,6 +79,24 @@ CUSTOM_THEMES: List[Theme] = [
           foreground="#ffffff", background="#000000", surface="#0a0e14", panel="#334155",
           success="#4ade80", warning="#facc15", error="#f87171", dark=True),
 ]
+
+
+class NetProbeHeader(Header):
+    def __init__(self) -> None:
+        super().__init__(show_clock=True)
+        self._snapshot = snapshot_token() or "—"
+        self._badge = Label(self._snapshot, id="snapshot-badge", markup=False)
+
+    def compose(self) -> ComposeResult:
+        *leading, clock = super().compose()
+        yield from leading
+        yield self._badge
+        yield clock
+
+    def on_resize(self, event: Resize) -> None:
+        width = event.size.width
+        self._badge.display = width >= 56
+        self._badge.update(t("Snapshot {0}", self._snapshot) if width >= 72 else self._snapshot)
 
 
 class NetProbeTUIApp(App):
@@ -146,7 +166,7 @@ class NetProbeTUIApp(App):
             self.theme = THEMES[0]
 
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=True)
+        yield NetProbeHeader()
         with Container(id="hero-bar"):
             with Horizontal(id="action-buttons"):
                 yield Button(f"▶ {t('Completa')}", id="btn-full", classes="scan-button")

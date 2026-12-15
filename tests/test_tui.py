@@ -254,6 +254,34 @@ class TestTextualTUIApp(unittest.IsolatedAsyncioTestCase):
             btn_full = app.query_one("#btn-full", Button)
             self.assertFalse(btn_full.disabled)
 
+    async def test_snapshot_header_compacts_and_reappears_on_resize(self):
+        from unittest.mock import patch
+        from tui.app import NetProbeTUIApp
+
+        with patch("tui.app.snapshot_token", return_value="b955ea3+"):
+            app = NetProbeTUIApp()
+            async with app.run_test(size=(80, 24)) as pilot:
+                badge = app.query_one("#snapshot-badge")
+                title = app.query_one("HeaderTitle")
+                clock = app.query_one("HeaderClock")
+                await pilot.pause()
+                self.assertEqual(badge.render_line(0).text.strip(), "Snapshot b955ea3+")
+                self.assertLessEqual(title.region.right, badge.region.x)
+                self.assertEqual(badge.region.right, clock.region.x)
+
+                await pilot.resize_terminal(64, 24)
+                await pilot.pause()
+                self.assertEqual(badge.render_line(0).text.strip(), "b955ea3+")
+
+                await pilot.resize_terminal(55, 24)
+                await pilot.pause()
+                self.assertFalse(badge.display)
+
+                await pilot.resize_terminal(120, 40)
+                await pilot.pause()
+                self.assertTrue(badge.display)
+                self.assertEqual(badge.render_line(0).text.strip(), "Snapshot b955ea3+")
+
     async def test_export_and_management_are_available_from_the_footer(self):
         from unittest.mock import mock_open, patch
         from textual.widgets import Footer

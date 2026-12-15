@@ -1,6 +1,7 @@
 """NetProbe message catalogs. Source messages supply the other language."""
 
 ENGLISH = {
+    'Snapshot {0}': 'Snapshot {0}',
     'PeeringDB (adesioni a strutture)': 'PeeringDB (facility memberships)',
     'PeeringDB (adesioni IXP)': 'PeeringDB (IXP memberships)',
     'PeeringDB (località IXP)': 'PeeringDB (IXP locations)',

@@ -97,6 +97,15 @@ All'avvio NetProbe sceglie italiano o inglese per TUI, CLI, dashboard web e repo
 
 Sono riconosciute le varianti regionali e con codifica, ad esempio `it-IT`, `it_CH.UTF-8`, `en-US` ed `en_GB`. Una locale di processo esplicita come `C`, `POSIX` o una lingua non supportata seleziona l'inglese. L'inglese è anche il ripiego quando nessuna fonte fornisce una lingua disponibile. Il browser usa la lingua della sessione NetProbe, che rimane incorporata nei report HTML aperti offline.
 
+## Identificatore della build
+
+L'intestazione della TUI mostra la revisione Git della copia avviata, con un `+`
+se ci sono modifiche ai file tracciati. La verifica è locale. Per una build
+distribuita senza Git, chi la prepara può includere l'hash completo del commit
+sorgente in `core/_snapshot.txt`. Altrimenti la TUI mostra la versione dichiarata
+nel `pyproject.toml` della stessa copia (ad es. `v3.1.0`), oppure `Snapshot —`
+se manca anche la versione.
+
 ## Suite di Test
 
 NetProbe include una suite automatizzata con **136 test unitari** che verificano la classificazione su catture reali (`tests/fixtures/`) e la compatibilità multipiattaforma.
@@ -177,6 +186,15 @@ cd netprobe
 At startup NetProbe selects Italian or English for the TUI, CLI, web dashboard and HTML reports. It uses the first non-empty value of `LC_ALL`, `LC_MESSAGES` and `LANG`, in that order. If these are unset, it checks Python's message locale (`LC_CTYPE` on platforms without `LC_MESSAGES`). If that is unset or neutral, macOS checks `AppleLanguages` and then `AppleLocale`, and Windows checks the user locale and then the user interface language. Linux has no further lookup.
 
 Regional variants and encoding suffixes are recognized, including `it-IT`, `it_CH.UTF-8`, `en-US` and `en_GB`. An explicit `C`, `POSIX` or unsupported locale selects English. English also applies when no available source supplies a language. Web views use the NetProbe session's language even if the browser prefers a different language. Standalone HTML reports retain the session language when opened offline.
+
+## Build identifier
+
+The TUI header shows the Git revision of the checkout you launched, with a `+`
+when tracked files have local changes. This check runs locally. For a build
+distributed without Git, include the full source commit hash in
+`core/_snapshot.txt` to retain the revision. Otherwise the TUI shows the release
+version from that copy's `pyproject.toml` (for example, `v3.1.0`), or
+`Snapshot —` when the version is also unavailable.
 
 ## Testing
 

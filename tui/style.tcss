@@ -11,6 +11,29 @@ Header {
     text-style: bold;
 }
 
+NetProbeHeader {
+    layout: horizontal;
+}
+
+NetProbeHeader > HeaderIcon, NetProbeHeader > HeaderClock {
+    dock: none;
+    height: 100%;
+}
+
+NetProbeHeader > HeaderTitle {
+    width: 1fr;
+    height: 100%;
+}
+
+#snapshot-badge {
+    width: auto;
+    height: 100%;
+    padding: 0 1;
+    content-align: right middle;
+    color: $text-muted;
+    text-style: none;
+}
+
 Footer {
     height: 2;
     background: $surface;
