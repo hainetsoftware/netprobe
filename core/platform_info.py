@@ -55,17 +55,27 @@ def _kill_and_reap(proc):
             pass
 
 
-def run_cmd(args: List[str], timeout: float = 6.0) -> Tuple[int, str, str]:
-    """
-    Esegue un comando di sistema in modo sicuro e sincrono con timeout.
-    Ritorna (returncode, stdout_text, stderr_text).
-    """
+def _run_popen(args, timeout: float = 6.0, shell: bool = False) -> Tuple[int, str, str]:
+    """Execute a subprocess with bounded timeout and active scan-context cleanup."""
+    from core.scan_runner import get_active_scan_context
+
+    ctx = get_active_scan_context()
+    effective_timeout = timeout
+    if ctx is not None:
+        if ctx.should_stop():
+            return -1, "", "Timeout scaduto"
+        remaining = ctx.remaining_collection_s()
+        if remaining is not None:
+            effective_timeout = min(timeout, max(0.05, remaining))
+
+    proc = None
     try:
         kwargs = {}
         if is_windows():
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         proc = subprocess.Popen(
             args,
+            shell=shell,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -73,41 +83,37 @@ def run_cmd(args: List[str], timeout: float = 6.0) -> Tuple[int, str, str]:
             errors="replace",
             **kwargs
         )
-        stdout, stderr = proc.communicate(timeout=timeout)
+        if ctx is not None and not ctx.register_proc(proc):
+            return -1, "", "Timeout scaduto"
+        stdout, stderr = proc.communicate(timeout=effective_timeout)
         return proc.returncode, stdout.strip(), stderr.strip()
     except subprocess.TimeoutExpired:
-        _kill_and_reap(proc)
+        if proc is not None:
+            _kill_and_reap(proc)
         return -1, "", "Timeout scaduto"
     except FileNotFoundError:
-        return 127, "", f"Comando '{args[0]}' non trovato"
+        cmd_name = args[0] if isinstance(args, (list, tuple)) and args else str(args)
+        return 127, "", f"Comando '{cmd_name}' non trovato"
     except Exception as e:
         return -2, "", str(e)
+    finally:
+        if ctx is not None and proc is not None:
+            ctx.unregister_proc(proc)
+
+
+def run_cmd(args: List[str], timeout: float = 6.0) -> Tuple[int, str, str]:
+    """
+    Esegue un comando di sistema in modo sicuro e sincrono con timeout.
+    Ritorna (returncode, stdout_text, stderr_text).
+    """
+    return _run_popen(args, timeout=timeout, shell=False)
+
 
 def run_cmd_shell(cmd_str: str, timeout: float = 6.0) -> Tuple[int, str, str]:
     """
     Esegue una stringa di comando tramite shell (utile per pipeline o comandi complessi).
     """
-    try:
-        kwargs = {}
-        if is_windows():
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        proc = subprocess.Popen(
-            cmd_str,
-            shell=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **kwargs
-        )
-        stdout, stderr = proc.communicate(timeout=timeout)
-        return proc.returncode, stdout.strip(), stderr.strip()
-    except subprocess.TimeoutExpired:
-        _kill_and_reap(proc)
-        return -1, "", "Timeout scaduto"
-    except Exception as e:
-        return -2, "", str(e)
+    return _run_popen(cmd_str, timeout=timeout, shell=True)
 
 def get_system_summary() -> dict:
     """Restituisce informazioni sommarie sull'host locale."""

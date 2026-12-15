@@ -950,6 +950,20 @@ ENGLISH = {
     '› Topologia di Collegamento Rilevata': '› Detected Network Topology',
     '› WAN & Sicurezza': '› WAN & Security',
     '› Wi-Fi Wireless': '› Wi-Fi',
+    'Rilevamento LAN e Wi-Fi/Ethernet': 'LAN and Wi-Fi/Ethernet discovery',
+    'Probe WAN, STUN e NAT': 'WAN, STUN, and NAT probe',
+    'Analisi IXP e traceroute': 'IXP and traceroute analysis',
+    'Test latenza, bufferbloat e velocità': 'Latency, bufferbloat, and speed tests',
+    'Modellazione fisica e stime': 'Physical modeling and estimates',
+    'Scansione parziale completata al limite temporale.': 'Partial scan completed at time limit.',
+    'alcune misure': 'some measurements',
+    '[WARN] PARZIALE ({0}) — Limite {1}s; incompleti: {2}': '[WARN] PARTIAL ({0}) — {1}s limit; incomplete: {2}',
+    'Scansione parziale: limite temporale raggiunto. Dati incompleti: {0}': 'Partial scan: time limit reached. Incomplete data: {0}',
+    '[WARN] Report parziale al limite temporale ({0}s, trascorsi {1}s). Misure incomplete: {2}': '[WARN] Partial report at time limit ({0}s, elapsed {1}s). Incomplete measurements: {2}',
+    'Scansione parziale completata con errori.': 'Partial scan completed with errors.',
+    '[WARN] Report parziale (errore in alcune fasi). Misure incomplete: {0}': '[WARN] Partial report (stage error). Incomplete measurements: {0}',
+    '[WARN] PARZIALE ({0}) — Errore in alcune fasi; incompleti: {1}': '[WARN] PARTIAL ({0}) — Stage error; incomplete: {1}',
+    'Scansione parziale: errore in alcune fasi. Dati incompleti: {0}': 'Partial scan: stage error. Incomplete data: {0}',
 }
 
 ITALIAN = {

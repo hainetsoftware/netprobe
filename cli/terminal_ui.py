@@ -85,6 +85,18 @@ class TerminalUI:
         wan = full_data.get("wan", {})
         perf = full_data.get("performance", {})
         est = full_data.get("estimations", {})
+        scan_status = full_data.get("scan_status") or {}
+        if scan_status.get("partial"):
+            from core.scan_runner import stage_label
+            missing = [stage_label(k) for k in (scan_status.get("incomplete_stages") or [])]
+            missing_str = ", ".join(missing) if missing else tr("alcune misure")
+            if scan_status.get("timed_out"):
+                deadline_val = int(round(scan_status.get("deadline_s") or 90))
+                elapsed_val = scan_status.get("elapsed_s")
+                banner = tr("[WARN] Report parziale al limite temporale ({0}s, trascorsi {1}s). Misure incomplete: {2}", deadline_val, elapsed_val, missing_str)
+            else:
+                banner = tr("[WARN] Report parziale (errore in alcune fasi). Misure incomplete: {0}", missing_str)
+            print(f"{self.YELLOW}{self.BOLD}{banner}{self.RESET}\n")
         self.print_section_header(tr('Sistema & Interfaccia Attiva'))
         print(format_system_header(full_data.get('system') or {}, lan))
         print()

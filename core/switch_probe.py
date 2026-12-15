@@ -318,8 +318,9 @@ class SwitchProbe:
                 }
             return None
 
+        from core.scan_runner import ScanThreadPoolExecutor
         if test_ips:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(test_ips)) as ex:
+            with ScanThreadPoolExecutor(max_workers=len(test_ips)) as ex:
                 for res in ex.map(_check_snmp, test_ips):
                     if res:
                         return res
@@ -331,7 +332,7 @@ class SwitchProbe:
 
         # 3. HTTP Title Grab sui candidati in parallelo
         if test_ips:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(test_ips)) as ex:
+            with ScanThreadPoolExecutor(max_workers=len(test_ips)) as ex:
                 for http_res in ex.map(self._probe_http_switch, test_ips):
                     if http_res:
                         return http_res

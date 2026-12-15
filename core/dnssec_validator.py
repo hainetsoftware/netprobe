@@ -176,7 +176,8 @@ def validate_dnssec_resolvers(
         }
 
     if resolvers:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(resolvers)) as executor:
+        from core.scan_runner import ScanThreadPoolExecutor
+        with ScanThreadPoolExecutor(max_workers=len(resolvers)) as executor:
             per_resolver = list(executor.map(_test_single_resolver, resolvers))
     else:
         per_resolver = []

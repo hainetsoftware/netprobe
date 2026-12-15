@@ -1165,7 +1165,8 @@ class LanScanner:
             except Exception:
                 return None
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(test_domains)) as executor:
+        from core.scan_runner import ScanThreadPoolExecutor
+        with ScanThreadPoolExecutor(max_workers=len(test_domains)) as executor:
             raw_durations = list(executor.map(probe_domain, test_domains))
         durations = [d for d in raw_durations if d is not None]
         
@@ -1389,7 +1390,8 @@ class LanScanner:
                     s.close()
             return None
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=64) as executor:
+        from core.scan_runner import ScanThreadPoolExecutor
+        with ScanThreadPoolExecutor(max_workers=64) as executor:
             active_ips = list(filter(None, executor.map(probe_host, target_ips)))
 
         def _resolve_sweep_ip(ip_addr: str) -> Dict[str, Any]:
@@ -1400,7 +1402,7 @@ class LanScanner:
                 "source": "Sweep TCP"
             }
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(32, max(len(active_ips), 1))) as executor:
+        with ScanThreadPoolExecutor(max_workers=min(32, max(len(active_ips), 1))) as executor:
             discovered = list(executor.map(_resolve_sweep_ip, active_ips))
 
         return discovered
@@ -1585,8 +1587,9 @@ class LanScanner:
 
         entries_to_resolve = list(device_map.values())
         if entries_to_resolve:
+            from core.scan_runner import ScanThreadPoolExecutor
             max_workers = min(32, max(len(entries_to_resolve), 1))
-            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            with ScanThreadPoolExecutor(max_workers=max_workers) as executor:
                 resolved_results = list(executor.map(_resolve_candidate, entries_to_resolve))
 
             for c_ip, c_nb_host, c_nb_mac, c_rdns_host in resolved_results:

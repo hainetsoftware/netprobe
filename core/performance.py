@@ -754,7 +754,8 @@ class PerformanceTester:
             }
 
         if is_windows() and active_targets:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(active_targets)) as pool:
+            from core.scan_runner import ScanThreadPoolExecutor
+            with ScanThreadPoolExecutor(max_workers=len(active_targets)) as pool:
                 results.update(pool.map(measure_target, active_targets))
         else:
             results.update(map(measure_target, active_targets))
@@ -920,7 +921,8 @@ class PerformanceTester:
                 pass
             return None
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(self.CANDIDATE_DOWNLOAD_ENDPOINTS)) as pool:
+        from core.scan_runner import ScanThreadPoolExecutor
+        with ScanThreadPoolExecutor(max_workers=len(self.CANDIDATE_DOWNLOAD_ENDPOINTS)) as pool:
             futures = [pool.submit(probe_ep, ep) for ep in self.CANDIDATE_DOWNLOAD_ENDPOINTS]
             done, _ = concurrent.futures.wait(futures, timeout=max(0.40, timeout_s))
             for f in done:
@@ -1109,12 +1111,14 @@ class PerformanceTester:
                     loaded_rtts.append(m["median_ms"])
                 time.sleep(0.2)
 
+        from core.scan_runner import get_active_scan_context, spawn_daemon_thread
+        ctx = get_active_scan_context()
         target = download_worker
         t0 = time.perf_counter()
-        threads = [threading.Thread(target=target, daemon=True) for _ in range(workers)]
+        threads = [spawn_daemon_thread(target, ctx=ctx) for _ in range(workers)]
         for th in threads:
             th.start()
-        threading.Thread(target=loaded_pinger, daemon=True).start()
+        spawn_daemon_thread(loaded_pinger, ctx=ctx).start()
 
         series = [(0.0, 0)]
         worker_limit = 8 if idle_rtt is not None and idle_rtt > 15.0 else 6
@@ -1132,11 +1136,11 @@ class PerformanceTester:
             # Detect a fast link from an interval without averaging in TCP startup.
             if rate > 100.0 and 0.4 <= now < duration - 1.0:
                 for _ in range(worker_limit - len(threads)):
-                    extra_th = threading.Thread(target=target, daemon=True)
+                    extra_th = spawn_daemon_thread(target, ctx=ctx)
                     threads.append(extra_th)
                     extra_th.start()
 
-            if now >= duration:
+            if now >= duration or (ctx is not None and ctx.should_stop()):
                 stop_event.set()
                 break
 
@@ -1323,17 +1327,19 @@ class PerformanceTester:
                     loaded_rtts.append(result["median_ms"])
                 stop.wait(0.2)
 
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+        from core.scan_runner import ScanThreadPoolExecutor, get_active_scan_context, spawn_daemon_thread
+        ctx = get_active_scan_context()
+        pool = ScanThreadPoolExecutor(max_workers=6, ctx=ctx)
         futures = [pool.submit(worker) for _ in range(worker_count)]
         series = [(0.0, 0)]
         try:
             # Bound readiness independently from the eight-second transfer window.
             setup_deadline = time.perf_counter() + 5.0
             while not started.wait(0.05):
-                if time.perf_counter() >= setup_deadline or all(f.done() for f in futures):
+                if time.perf_counter() >= setup_deadline or all(f.done() for f in futures) or (ctx is not None and ctx.should_stop()):
                     break
-            if started.is_set():
-                threading.Thread(target=pinger, daemon=True).start()
+            if started.is_set() and not (ctx is not None and ctx.should_stop()):
+                spawn_daemon_thread(pinger, ctx=ctx).start()
                 last_t, last_b = 0.0, 0
                 while True:
                     with lock:
@@ -1346,7 +1352,7 @@ class PerformanceTester:
                     if live_cb:
                         live_cb(round(now, 1), round(rate, 1))
                     last_t, last_b = now, cur
-                    if now >= duration or all(f.done() for f in futures):
+                    if now >= duration or all(f.done() for f in futures) or (ctx is not None and ctx.should_stop()):
                         break
         finally:
             with lock:
@@ -1358,7 +1364,10 @@ class PerformanceTester:
                     conn.sock.shutdown(socket.SHUT_RDWR)
                 except (OSError, AttributeError):
                     pass
-            pool.shutdown(wait=True)
+            if ctx is not None and ctx.should_stop():
+                pool.shutdown(wait=False, cancel_futures=True)
+            else:
+                pool.shutdown(wait=True)
 
         # Account for successful writes that returned during the shutdown race.
         if state["bytes"] != series[-1][1]:

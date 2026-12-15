@@ -847,8 +847,10 @@ def probe_multi_cdn_pops(timeout_s: float = 1.5) -> Dict[str, Any]:
                 pass
         return {}
 
+    from core.scan_runner import ScanThreadPoolExecutor
+
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        with ScanThreadPoolExecutor(max_workers=3) as pool:
             f_cf = pool.submit(_query_cf)
             f_fastly = pool.submit(_query_fastly)
             f_cfpop = pool.submit(_query_cloudfront)
@@ -1598,7 +1600,8 @@ class IXPAnalyzer:
                                               silent_hops_detected, False, primary_deadline)
         results[first['id']] = primary.get('hops') or []
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(targets))) as pool:
+        from core.scan_runner import ScanThreadPoolExecutor
+        with ScanThreadPoolExecutor(max_workers=min(4, len(targets))) as pool:
             for t in targets[1:]:
                 fut = pool.submit(self._measure_cached_profile, t['ip'], max_hops, probes,
                                   silent_hops_detected, True, trace_deadline)
@@ -1639,7 +1642,7 @@ class IXPAnalyzer:
                     'rdns_parsed': parse_rdns_metro_and_role(rdns) if rdns else None}
 
         if public_ips:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(32, len(public_ips))) as pool:
+            with ScanThreadPoolExecutor(max_workers=min(32, len(public_ips))) as pool:
                 metadata = dict(zip(public_ips, pool.map(enrich, public_ips)))
             for hops in results.values():
                 for h in hops:
@@ -1999,12 +2002,18 @@ class IXPAnalyzer:
                 except Exception:
                     pass
             else:
+                from core.scan_runner import get_active_scan_context
+                ctx = get_active_scan_context()
+                if ctx is not None and ctx.should_stop():
+                    continue
                 try:
                     proc = subprocess.Popen(
                         cmd,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT
                     )
+                    if ctx is not None and not ctx.register_proc(proc):
+                        continue
                     fd = proc.stdout.fileno()
                     has_sb = False
                     if hasattr(os, "set_blocking"):
@@ -2018,6 +2027,8 @@ class IXPAnalyzer:
                     timeout_hop = min(0.5, remaining)
 
                     while (time.perf_counter() - start_wait) < timeout_hop:
+                        if ctx is not None and ctx.should_stop():
+                            break
                         chunk = b""
                         if has_sb:
                             try:
@@ -2051,6 +2062,8 @@ class IXPAnalyzer:
                     pass
                 finally:
                     if proc:
+                        if ctx is not None:
+                            ctx.unregister_proc(proc)
                         try:
                             if proc.stdout:
                                 proc.stdout.close()
@@ -2591,7 +2604,8 @@ class IXPAnalyzer:
             item["name"] = item.get("name") or facility.get("name")
 
         # Exchange-published memberships supplement display data and carry no path evidence.
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(EXCHANGE_LISTS)) as executor:
+        from core.scan_runner import ScanThreadPoolExecutor
+        with ScanThreadPoolExecutor(max_workers=len(EXCHANGE_LISTS)) as executor:
             roster_jobs = [executor.submit(exchange_roster, source, networks) for source in EXCHANGE_LISTS]
             for source, job in zip(EXCHANGE_LISTS, roster_jobs):
                 label = source[0]

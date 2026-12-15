@@ -51,78 +51,34 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 
-def run_cli_scan(quick: bool = False, full: bool = False, json_output: bool = False, no_color: bool = False, export_path: str = None):
+def run_cli_scan(quick: bool = False, full: bool = False, json_output: bool = False, no_color: bool = False, export_path: str = None, deadline_s=None):
     """Esegue la scansione in modalità CLI."""
     from core.platform_info import get_system_summary
-    from core.lan_scanner import LanScanner
-    from core.wan_probe import WanProbe
-    from core.ixp_analyzer import IXPAnalyzer
-    from core.performance import PerformanceTester
-    from core.estimators import NetworkEstimator
-    from core.validators import validate_scan_results
-    from core.provenance import build_field_provenance
+    from core.scan_runner import FULL_SCAN_DEADLINE_S, run_full_scan
     from cli.terminal_ui import TerminalUI
-    from core.ingestion import ingest_report
+
+    started_monotonic = time.monotonic()
     ui = TerminalUI(no_color=no_color)
-    sys_summary = get_system_summary()
 
     if not json_output:
+        sys_summary = get_system_summary()
         ui.print_banner(sys_summary)
         scan_type_str = t('RAPIDA') if quick else t('COMPLETA (con test banda e bufferbloat)')
         print(t('{0}{1}[INFO] Avvio scansione di rete {2}...{3}\n', ui.BOLD, ui.BRIGHT_CYAN, scan_type_str, ui.RESET))
 
-    # 1. LAN Scanner (con eventuale Switch Discovery se Ethernet)
-    lan_scanner = LanScanner()
-    lan_data = lan_scanner.scan_all(quick_scan=quick)
-
-    p_iface = lan_data.get("primary_interface") or {}
-    local_ip = p_iface.get("ipv4")
-    gw_info = lan_data.get("gateway") or {}
-    gateway_ip = gw_info.get("ipv4")
-
-    # 2. WAN Probe
-    wan_probe = WanProbe()
-    wan_data = wan_probe.probe_all(local_ip=local_ip, gateway_ip=gateway_ip)
-
-    # 3. IXP & Peering Intelligence (Traceroute multi-target + PeeringDB + Hop 2 BNG burst)
-    ixp_analyzer = IXPAnalyzer()
-    ixp_data = ixp_analyzer.analyze_ixp_and_bng(wan_data, full_scan=full)
-
-    # 4. Performance Tester
-    perf_tester = PerformanceTester()
-    perf_data = perf_tester.test_all(gateway_ip=gateway_ip, run_speed_test=(not quick))
-
-    # 5. Estimators & Physics (integra metriche Hop 2 BNG e instradamento IXP)
-    estimator = NetworkEstimator()
-    est_data = estimator.calculate_all(lan_data, wan_data, perf_data, ixp_data=ixp_data)
-
-    full_report = {
-        "timestamp": time.time(),
-        "formatted_time": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "quick_scan": quick,
-        "system": sys_summary,
-        "lan": lan_data,
-        "wan": wan_data,
-        "ixp": ixp_data,
-        "performance": perf_data,
-        "estimations": est_data,
-        "diagnostics": {"arp": lan_data.get("diagnostics_arp", {})}
-    }
-
-    # Validazione automatica dei dati di scansione (Task 4)
-    validate_scan_results(full_report)
-
-    # Mappatura della provenienza dei campi (Task 3)
-    full_report["field_status"] = build_field_provenance(full_report)
+    effective_deadline = None if quick else (FULL_SCAN_DEADLINE_S if deadline_s is None else deadline_s)
+    full_report = run_full_scan(
+        quick=quick,
+        full_ixp=full,
+        deadline_s=effective_deadline,
+        started_monotonic=started_monotonic,
+    )
 
     if not json_output:
         ui.render_full_report(full_report)
 
     if export_path:
         export_report(full_report, export_path)
-
-    # Finalize once per scan, whether or not a JSON file was requested.
-    ingest_report(full_report)
 
     if json_output:
         print(json.dumps(full_report, ensure_ascii=False, indent=2))

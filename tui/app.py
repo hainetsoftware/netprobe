@@ -14,7 +14,9 @@ import time
 import json
 import sqlite3
 import logging
+import threading
 from core.ingestion import ingest_report
+from core.scan_runner import FULL_SCAN_DEADLINE_S, run_full_scan, stage_label
 from core.storage import StorageManager, THEMES
 from ui.menu import ManagementMenu
 from typing import Optional, Dict, Any, List
@@ -153,10 +155,13 @@ class NetProbeTUIApp(App):
         self.is_scanning = False
         self.scan_data = initial_data
         self.scan_start_time: Optional[float] = None
+        self.scan_deadline_s: float = FULL_SCAN_DEADLINE_S
         self._scan_timer = None
         self._scan_quick = False
         self._scan_status_message = ""
         self._scan_progress = 0
+        self._scan_run_id = 0
+        self._scan_cancel_event: Optional[threading.Event] = None
         for custom_theme in CUSTOM_THEMES:
             self.register_theme(custom_theme)
         try:
@@ -328,11 +333,30 @@ class NetProbeTUIApp(App):
 
     def _begin_scan(self, quick: bool) -> None:
         """Initialize UI-owned telemetry before dispatching the worker thread."""
+        self._cancel_active_scan()
         self.scan_start_time = time.monotonic()
         self._scan_quick = quick
         self._scan_status_message = t('Avvio scansione...')
         self._scan_progress = 0
-        self.run_scan_worker(quick=quick)
+        self._scan_run_id += 1
+        run_id = self._scan_run_id
+        cancel_event = threading.Event()
+        self._scan_cancel_event = cancel_event
+        self.run_scan_worker(
+            quick=quick,
+            run_id=run_id,
+            cancel_event=cancel_event,
+            started_monotonic=self.scan_start_time,
+        )
+
+    def _cancel_active_scan(self) -> None:
+        """Signal any in-flight scan worker to stop and ignore late callbacks."""
+        if self._scan_cancel_event is not None:
+            self._scan_cancel_event.set()
+            self._scan_cancel_event = None
+        self._scan_run_id += 1
+        self._stop_scan_timer()
+        self.is_scanning = False
 
     @staticmethod
     def _format_duration(seconds: float) -> str:
@@ -376,80 +400,56 @@ class NetProbeTUIApp(App):
             self.notify(t('Errore esportazione: {0}', e), severity="error")
 
     @work(thread=True)
-    def run_scan_worker(self, quick: bool = False):
+    def run_scan_worker(
+        self,
+        quick: bool = False,
+        run_id: Optional[int] = None,
+        cancel_event: Optional[threading.Event] = None,
+        started_monotonic: Optional[float] = None,
+    ):
+        if run_id is None:
+            run_id = self._scan_run_id
+        if cancel_event is None:
+            cancel_event = threading.Event()
+            self._scan_cancel_event = cancel_event
+        if started_monotonic is None:
+            started_monotonic = self.scan_start_time or time.monotonic()
+
         self.is_scanning = True
-        self.call_from_thread(self._on_scan_start, quick)
+        self.call_from_thread(self._on_scan_start, quick, run_id)
 
         def progress_cb(phase: str, pct: int, live: Optional[Dict[str, Any]] = None):
+            if cancel_event.is_set() or run_id != self._scan_run_id:
+                return
             live_str = ""
             if live and "mbps" in live:
                 live_str = f" - {live['mbps']:.1f} Mbps ({live.get('dir', 'DL')})"
             msg = f"{phase}{live_str}"
-            self.call_from_thread(self._on_scan_progress, msg, pct)
+            self.call_from_thread(self._on_scan_progress, msg, pct, run_id)
 
         try:
-            sys_summary = get_system_summary()
-
-            # 1. LAN Scanner
-            progress_cb(t('Scansione hardware LAN, Wi-Fi e switch...'), 15)
-            lan_scanner = LanScanner()
-            lan_data = lan_scanner.scan_all(quick_scan=quick)
-
-            p_iface = lan_data.get("primary_interface") or {}
-            local_ip = p_iface.get("ipv4")
-            gw_info = lan_data.get("gateway") or {}
-            gateway_ip = gw_info.get("ipv4")
-
-            # 2. WAN Probe
-            progress_cb(t('Interrogazione WAN, STUN RFC 5389 e CGNAT...'), 30)
-            wan_probe = WanProbe()
-            wan_data = wan_probe.probe_all(local_ip=local_ip, gateway_ip=gateway_ip)
-
-            # 3. IXP & Traceroute
-            progress_cb(t('Analisi Peering IXP/PNI e burst BNG Hop 2...'), 50)
-            ixp_analyzer = IXPAnalyzer()
-            ixp_data = ixp_analyzer.analyze_ixp_and_bng(wan_data, progress_cb=progress_cb, full_scan=(not quick))
-
-            # 4. Performance Tester
-            progress_cb(t('Misurazione latenza multi-target e bufferbloat...'), 70)
-            perf_tester = PerformanceTester()
-            perf_data = perf_tester.test_all(
-                gateway_ip=gateway_ip,
-                run_speed_test=(not quick),
-                progress_cb=progress_cb
+            full_report = run_full_scan(
+                quick=quick,
+                full_ixp=(not quick),
+                deadline_s=(None if quick else self.scan_deadline_s),
+                started_monotonic=started_monotonic,
+                progress_cb=progress_cb,
+                cancel_event=cancel_event,
+                storage=self.storage,
+                ingest=True,
             )
-
-            # 5. Estimators & Physics
-            progress_cb(t('Modellazione fisica e stime probabilistiche...'), 90)
-            estimator = NetworkEstimator()
-            est_data = estimator.calculate_all(lan_data, wan_data, perf_data, ixp_data=ixp_data)
-
-            full_report = {
-                "timestamp": time.time(),
-                "formatted_time": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "quick_scan": quick,
-                "system": sys_summary,
-                "lan": lan_data,
-                "wan": wan_data,
-                "ixp": ixp_data,
-                "performance": perf_data,
-                "estimations": est_data,
-                "diagnostics": {"arp": lan_data.get("diagnostics_arp", {})}
-            }
-
-            validate_scan_results(full_report)
-            full_report["field_status"] = build_field_provenance(full_report)
-
-            ingest_report(full_report, storage=self.storage)
-            progress_cb(t('Scansione completata con successo!'), 100)
-            self.call_from_thread(self._on_scan_success, full_report)
-
+            if not cancel_event.is_set() and run_id == self._scan_run_id:
+                self.call_from_thread(self._on_scan_success, full_report, run_id)
         except Exception as e:
-            self.call_from_thread(self._on_scan_error, str(e))
+            if not cancel_event.is_set() and run_id == self._scan_run_id:
+                self.call_from_thread(self._on_scan_error, str(e), run_id)
         finally:
-            self.is_scanning = False
+            if run_id == self._scan_run_id:
+                self.is_scanning = False
 
-    def _on_scan_start(self, quick: bool):
+    def _on_scan_start(self, quick: bool, run_id: Optional[int] = None):
+        if run_id is not None and run_id != self._scan_run_id:
+            return
         self.is_scanning = True
         self._scan_quick = quick
         if self.scan_start_time is None:
@@ -466,13 +466,17 @@ class NetProbeTUIApp(App):
         self._update_scan_timer()
         self._scan_timer = self.set_interval(0.2, self._update_scan_timer)
 
-    def _on_scan_progress(self, msg: str, pct: int):
+    def _on_scan_progress(self, msg: str, pct: int, run_id: Optional[int] = None):
+        if run_id is not None and run_id != self._scan_run_id:
+            return
         self._scan_status_message = msg
         self._scan_progress = pct
         self.query_one("#progress-bar", ProgressBar).update(progress=pct)
         self._update_scan_timer()
 
-    def _on_scan_success(self, report: Dict[str, Any]):
+    def _on_scan_success(self, report: Dict[str, Any], run_id: Optional[int] = None):
+        if run_id is not None and run_id != self._scan_run_id:
+            return
         elapsed = time.monotonic() - self.scan_start_time if self.scan_start_time is not None else 0
         self._stop_scan_timer()
         self.is_scanning = False
@@ -480,15 +484,33 @@ class NetProbeTUIApp(App):
         self._apply_scan_data(report)
         self.query_one("#btn-full", Button).disabled = False
         self.query_one("#btn-quick", Button).disabled = False
-        self.query_one("#status-container").set_classes("scan-complete")
-        self.query_one("#status-label", Label).update(
-            t('[OK] COMPLETATO — Scansione completata in {0}', self._format_duration(elapsed))
-        )
         self.query_one("#status-eta", Label).display = False
         self.query_one("#progress-bar", ProgressBar).update(progress=100)
-        self.notify(t('Scansione completata con successo!'), title=self.TITLE, severity="information")
 
-    def _on_scan_error(self, err_msg: str):
+        scan_status = report.get("scan_status") or {}
+        if scan_status.get("partial"):
+            missing = [stage_label(key) for key in (scan_status.get("incomplete_stages") or [])]
+            missing_str = ", ".join(missing) if missing else t("alcune misure")
+            self.query_one("#status-container").set_classes("scan-partial")
+            if scan_status.get("timed_out"):
+                deadline_val = int(round(scan_status.get("deadline_s") or self.scan_deadline_s))
+                status_msg = t('[WARN] PARZIALE ({0}) — Limite {1}s; incompleti: {2}', self._format_duration(elapsed), deadline_val, missing_str)
+                notify_msg = t('Scansione parziale: limite temporale raggiunto. Dati incompleti: {0}', missing_str)
+            else:
+                status_msg = t('[WARN] PARZIALE ({0}) — Errore in alcune fasi; incompleti: {1}', self._format_duration(elapsed), missing_str)
+                notify_msg = t('Scansione parziale: errore in alcune fasi. Dati incompleti: {0}', missing_str)
+            self.query_one("#status-label", Label).update(status_msg)
+            self.notify(notify_msg, title=self.TITLE, severity="warning")
+        else:
+            self.query_one("#status-container").set_classes("scan-complete")
+            self.query_one("#status-label", Label).update(
+                t('[OK] COMPLETATO — Scansione completata in {0}', self._format_duration(elapsed))
+            )
+            self.notify(t('Scansione completata con successo!'), title=self.TITLE, severity="information")
+
+    def _on_scan_error(self, err_msg: str, run_id: Optional[int] = None):
+        if run_id is not None and run_id != self._scan_run_id:
+            return
         self._stop_scan_timer()
         self.is_scanning = False
         self.query_one("#btn-full", Button).disabled = False
@@ -499,7 +521,7 @@ class NetProbeTUIApp(App):
         self.notify(t('Errore scansione: {0}', err_msg), title=self.TITLE, severity="error")
 
     def on_unmount(self) -> None:
-        self._stop_scan_timer()
+        self._cancel_active_scan()
 
     def _apply_scan_data(self, report: Dict[str, Any]):
         lan = report.get("lan") or {}

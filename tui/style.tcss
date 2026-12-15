@@ -111,6 +111,10 @@ Footer {
     border-left: heavy $success;
 }
 
+#status-container.scan-partial {
+    border-left: heavy $warning;
+}
+
 #status-container.scan-failed {
     border-left: heavy $error;
 }
@@ -127,6 +131,7 @@ Footer {
 
 .scanning #status-label { color: $primary; }
 .scan-complete #status-label { color: $success; }
+.scan-partial #status-label { color: $warning; }
 .scan-failed #status-label { color: $error; }
 
 #status-eta {
@@ -150,6 +155,8 @@ ProgressBar Bar > .bar--bar {
     background: $panel;
 }
 .scanning ProgressBar Bar > .bar--bar { color: $success; }
+.scan-partial ProgressBar Bar > .bar--bar,
+.scan-partial ProgressBar Bar > .bar--complete { color: $warning; }
 .scan-failed ProgressBar Bar > .bar--bar,
 .scan-failed ProgressBar Bar > .bar--complete { color: $error; }
 
