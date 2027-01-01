@@ -381,76 +381,164 @@ def run_full_scan(
     gw_info = lan_data.get("gateway") or {}
     gateway_ip = gw_info.get("ipv4")
 
-    # 2. WAN Probe
-    if not ctx.should_stop():
-        progress.emit(t("Interrogazione WAN, STUN RFC 5389 e CGNAT..."), 20)
-        t_stage = time.monotonic()
-        ok, res, stage_timed_out, stage_err = _run_stage(
-            lambda: core.wan_probe.WanProbe().probe_all(local_ip=local_ip, gateway_ip=gateway_ip),
-            ctx,
-        )
-        stage_durations_s["wan"] = round(time.monotonic() - t_stage, 3)
-        if ok and isinstance(res, dict):
-            wan_data = res
-            completed_stages.append("wan")
+    if quick:
+        # In Quick Scan, WAN and idle latency measurement are independent once LAN completes.
+        # IXP still runs after WAN completes so it receives wan_data and avoids concurrent burst interference.
+        if not ctx.should_stop():
+            progress.emit(t("Interrogazione WAN, STUN RFC 5389 e CGNAT..."), 20)
+            perf_cb = progress.stage_cb(20, 55) if progress_cb else None
+
+            def _run_wan_timed():
+                t0 = time.monotonic()
+                res = _run_stage(
+                    lambda: core.wan_probe.WanProbe().probe_all(local_ip=local_ip, gateway_ip=gateway_ip),
+                    ctx,
+                )
+                return res, round(time.monotonic() - t0, 3)
+
+            def _run_perf_timed():
+                t0 = time.monotonic()
+                res = _run_stage(
+                    lambda: core.performance.PerformanceTester().test_all(
+                        gateway_ip=gateway_ip,
+                        run_speed_test=False,
+                        progress_cb=perf_cb,
+                    ),
+                    ctx,
+                )
+                return res, round(time.monotonic() - t0, 3)
+
+            with ScanThreadPoolExecutor(max_workers=2, ctx=ctx) as pool:
+                f_wan = pool.submit(_run_wan_timed)
+                f_perf = pool.submit(_run_perf_timed)
+                (wan_ok, wan_res, wan_to, wan_err), wan_dur = f_wan.result()
+                (perf_ok, perf_res, perf_to, perf_err), perf_dur = f_perf.result()
+
+            stage_durations_s["wan"] = wan_dur
+            if wan_ok and isinstance(wan_res, dict):
+                wan_data = wan_res
+                completed_stages.append("wan")
+            else:
+                timed_out = timed_out or wan_to
+                if wan_err is not None:
+                    stage_errors["wan"] = wan_err
+                incomplete_stages.append("wan")
+
+            perf_result_tuple = (perf_ok, perf_res, perf_to, perf_err, perf_dur)
         else:
-            timed_out = timed_out or stage_timed_out
-            if stage_err is not None:
-                stage_errors["wan"] = stage_err
+            timed_out = timed_out or ctx.is_collection_expired()
             incomplete_stages.append("wan")
-    else:
-        timed_out = timed_out or ctx.is_collection_expired()
-        incomplete_stages.append("wan")
+            perf_result_tuple = None
 
-    # 3. IXP & Traceroute
-    if not ctx.should_stop():
-        progress.emit(t("Analisi Peering IXP/PNI e burst BNG Hop 2..."), 35)
-        ixp_cb = progress.stage_cb(35, 55) if progress_cb else None
-        t_stage = time.monotonic()
-        ok, res, stage_timed_out, stage_err = _run_stage(
-            lambda: core.ixp_analyzer.IXPAnalyzer().analyze_ixp_and_bng(
-                wan_data, progress_cb=ixp_cb, full_scan=full_ixp
-            ),
-            ctx,
-        )
-        stage_durations_s["ixp"] = round(time.monotonic() - t_stage, 3)
-        if ok and isinstance(res, dict):
-            ixp_data = res
-            completed_stages.append("ixp")
+        # IXP & Traceroute (depends on wan_data)
+        if not ctx.should_stop():
+            progress.emit(t("Analisi Peering IXP/PNI e burst BNG Hop 2..."), 55)
+            ixp_cb = progress.stage_cb(55, 92) if progress_cb else None
+            t_stage = time.monotonic()
+            ok, res, stage_timed_out, stage_err = _run_stage(
+                lambda: core.ixp_analyzer.IXPAnalyzer().analyze_ixp_and_bng(
+                    wan_data, progress_cb=ixp_cb, full_scan=full_ixp
+                ),
+                ctx,
+            )
+            stage_durations_s["ixp"] = round(time.monotonic() - t_stage, 3)
+            if ok and isinstance(res, dict):
+                ixp_data = res
+                completed_stages.append("ixp")
+            else:
+                timed_out = timed_out or stage_timed_out
+                if stage_err is not None:
+                    stage_errors["ixp"] = stage_err
+                incomplete_stages.append("ixp")
         else:
-            timed_out = timed_out or stage_timed_out
-            if stage_err is not None:
-                stage_errors["ixp"] = stage_err
+            timed_out = timed_out or ctx.is_collection_expired()
             incomplete_stages.append("ixp")
-    else:
-        timed_out = timed_out or ctx.is_collection_expired()
-        incomplete_stages.append("ixp")
 
-    # 4. Performance Tester
-    if not ctx.should_stop():
-        progress.emit(t("Misurazione latenza multi-target e bufferbloat..."), 55)
-        perf_cb = progress.stage_cb(55, 92) if progress_cb else None
-        t_stage = time.monotonic()
-        ok, res, stage_timed_out, stage_err = _run_stage(
-            lambda: core.performance.PerformanceTester().test_all(
-                gateway_ip=gateway_ip,
-                run_speed_test=(not quick),
-                progress_cb=perf_cb,
-            ),
-            ctx,
-        )
-        stage_durations_s["performance"] = round(time.monotonic() - t_stage, 3)
-        if ok and isinstance(res, dict):
-            perf_data = res
-            completed_stages.append("performance")
+        if perf_result_tuple is not None:
+            perf_ok, perf_res, perf_to, perf_err, perf_dur = perf_result_tuple
+            stage_durations_s["performance"] = perf_dur
+            if perf_ok and isinstance(perf_res, dict):
+                perf_data = perf_res
+                completed_stages.append("performance")
+            else:
+                timed_out = timed_out or perf_to
+                if perf_err is not None:
+                    stage_errors["performance"] = perf_err
+                incomplete_stages.append("performance")
         else:
-            timed_out = timed_out or stage_timed_out
-            if stage_err is not None:
-                stage_errors["performance"] = stage_err
+            timed_out = timed_out or ctx.is_collection_expired()
             incomplete_stages.append("performance")
     else:
-        timed_out = timed_out or ctx.is_collection_expired()
-        incomplete_stages.append("performance")
+        # 2. WAN Probe
+        if not ctx.should_stop():
+            progress.emit(t("Interrogazione WAN, STUN RFC 5389 e CGNAT..."), 20)
+            t_stage = time.monotonic()
+            ok, res, stage_timed_out, stage_err = _run_stage(
+                lambda: core.wan_probe.WanProbe().probe_all(local_ip=local_ip, gateway_ip=gateway_ip),
+                ctx,
+            )
+            stage_durations_s["wan"] = round(time.monotonic() - t_stage, 3)
+            if ok and isinstance(res, dict):
+                wan_data = res
+                completed_stages.append("wan")
+            else:
+                timed_out = timed_out or stage_timed_out
+                if stage_err is not None:
+                    stage_errors["wan"] = stage_err
+                incomplete_stages.append("wan")
+        else:
+            timed_out = timed_out or ctx.is_collection_expired()
+            incomplete_stages.append("wan")
+
+        # 3. IXP & Traceroute
+        if not ctx.should_stop():
+            progress.emit(t("Analisi Peering IXP/PNI e burst BNG Hop 2..."), 35)
+            ixp_cb = progress.stage_cb(35, 55) if progress_cb else None
+            t_stage = time.monotonic()
+            ok, res, stage_timed_out, stage_err = _run_stage(
+                lambda: core.ixp_analyzer.IXPAnalyzer().analyze_ixp_and_bng(
+                    wan_data, progress_cb=ixp_cb, full_scan=full_ixp
+                ),
+                ctx,
+            )
+            stage_durations_s["ixp"] = round(time.monotonic() - t_stage, 3)
+            if ok and isinstance(res, dict):
+                ixp_data = res
+                completed_stages.append("ixp")
+            else:
+                timed_out = timed_out or stage_timed_out
+                if stage_err is not None:
+                    stage_errors["ixp"] = stage_err
+                incomplete_stages.append("ixp")
+        else:
+            timed_out = timed_out or ctx.is_collection_expired()
+            incomplete_stages.append("ixp")
+
+        # 4. Performance Tester
+        if not ctx.should_stop():
+            progress.emit(t("Misurazione latenza multi-target e bufferbloat..."), 55)
+            perf_cb = progress.stage_cb(55, 92) if progress_cb else None
+            t_stage = time.monotonic()
+            ok, res, stage_timed_out, stage_err = _run_stage(
+                lambda: core.performance.PerformanceTester().test_all(
+                    gateway_ip=gateway_ip,
+                    run_speed_test=(not quick),
+                    progress_cb=perf_cb,
+                ),
+                ctx,
+            )
+            stage_durations_s["performance"] = round(time.monotonic() - t_stage, 3)
+            if ok and isinstance(res, dict):
+                perf_data = res
+                completed_stages.append("performance")
+            else:
+                timed_out = timed_out or stage_timed_out
+                if stage_err is not None:
+                    stage_errors["performance"] = stage_err
+                incomplete_stages.append("performance")
+        else:
+            timed_out = timed_out or ctx.is_collection_expired()
+            incomplete_stages.append("performance")
 
     # 5. Final analysis, validation, provenance, and ingestion
     if not ctx.is_cancelled():

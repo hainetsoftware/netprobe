@@ -29,24 +29,26 @@ class WanProbe:
 
     def probe_all(self, local_ip: Optional[str] = None, gateway_ip: Optional[str] = None) -> Dict[str, Any]:
         """Esegue tutti i test WAN, STUN, GeoIP e NAT."""
-        # 1. IP Pubblico e Geointelligence
-        wan_geo = self.get_public_ip_and_geo()
-        public_v4 = wan_geo.get("ip")
-        
-        # 2. Test IPv6 Dual-Stack
-        public_v6 = self.get_public_ipv6()
-        
-        # 3. Reverse DNS (PTR)
-        reverse_dns = self.get_reverse_dns(public_v4) if public_v4 else None
-        
-        # 4. Test STUN e analisi NAT RFC 5389
-        nat_analysis = self.analyze_nat_type(local_ip, gateway_ip)
-        
-        # 5. Rilevamento UPnP / NAT-PMP sul router
-        upnp_pmp = self.probe_upnp_and_nat_pmp(gateway_ip, local_ip=local_ip)
-        
-        # 6. Rilevamento Proxy / VPN / Datacenter
-        proxy_vpn = self.detect_proxy_or_vpn(wan_geo, reverse_dns)
+        from core.scan_runner import ScanThreadPoolExecutor
+
+        def _geo_and_privacy():
+            geo = self.get_public_ip_and_geo()
+            pub_v4 = geo.get("ip")
+            rdns = self.get_reverse_dns(pub_v4) if pub_v4 else None
+            privacy = self.detect_proxy_or_vpn(geo, rdns)
+            return geo, pub_v4, rdns, privacy
+
+        # 1-6. Run independent WAN probes concurrently; rDNS and privacy depend on GeoIP.
+        with ScanThreadPoolExecutor(max_workers=4) as pool:
+            f_geo = pool.submit(_geo_and_privacy)
+            f_v6 = pool.submit(self.get_public_ipv6)
+            f_nat = pool.submit(self.analyze_nat_type, local_ip, gateway_ip)
+            f_upnp = pool.submit(self.probe_upnp_and_nat_pmp, gateway_ip, local_ip=local_ip)
+
+            wan_geo, public_v4, reverse_dns, proxy_vpn = f_geo.result()
+            public_v6 = f_v6.result()
+            nat_analysis = f_nat.result()
+            upnp_pmp = f_upnp.result()
 
         return {
             "public_ipv4": public_v4,

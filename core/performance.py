@@ -912,12 +912,10 @@ class PerformanceTester:
                 **metrics
             }
 
-        if is_windows() and active_targets:
+        if active_targets:
             from core.scan_runner import ScanThreadPoolExecutor
             with ScanThreadPoolExecutor(max_workers=len(active_targets)) as pool:
                 results.update(pool.map(measure_target, active_targets))
-        else:
-            results.update(map(measure_target, active_targets))
 
         return results
 
