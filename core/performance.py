@@ -17,7 +17,10 @@ import math
 import statistics
 import threading
 import concurrent.futures
+import email.utils
+import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from typing import Dict, List, Any, Optional, Tuple
 
 # Shared immutable payload: no per-worker payload allocation or random generation.
@@ -223,6 +226,39 @@ def recompute_bufferbloat(perf_data: Dict[str, Any]) -> Dict[str, Any]:
 _MIN_VALID_PAYLOAD_BYTES = 2 * 1024 * 1024
 
 
+def _parse_retry_after(header_value: Optional[str]) -> Optional[float]:
+    """Parse an RFC 9110 Retry-After header (delay-seconds or HTTP-date) to seconds."""
+    if header_value is None:
+        return None
+    raw = str(header_value).strip()
+    if not raw:
+        return None
+    try:
+        delay = float(raw)
+        if math.isfinite(delay) and delay >= 0.0:
+            return round(delay, 3)
+        return None
+    except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delay = (dt - datetime.now(timezone.utc)).total_seconds()
+        return round(max(0.0, delay), 3)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _measurement_status(valid: bool, rate_limited: bool = False) -> str:
+    """Classify a direction measurement as 'ok', 'partial', or 'invalid'."""
+    if not valid:
+        return "invalid"
+    if rate_limited:
+        return "partial"
+    return "ok"
+
+
 def _valid_download(result: Dict[str, Any]) -> bool:
     return bool(result.get("valid", True)
                 and result.get("total_bytes", 0) >= _MIN_VALID_PAYLOAD_BYTES
@@ -242,6 +278,7 @@ def recompute_speed_agreement_and_limit(speed_data: Dict[str, Any]) -> Dict[str,
     dl_sust = sp.get("download_mbps")
     dl_peak = sp.get("download_peak_mbps")
     tool_ceiling = sp.get("tool_ceiling_mbps")
+    headline_server = sp.get("headline_download_server")
 
     sp["endpoints_agreement"] = None
     sp["probable_limit"] = "indeterminato"
@@ -250,12 +287,16 @@ def recompute_speed_agreement_and_limit(speed_data: Dict[str, Any]) -> Dict[str,
         return sp
 
     primary = (server_details.get(download_servers[0]) or {}) if download_servers else {}
-    steady = compute_steady_state(
-        dl_samples,
+    dl_samples_server = sp.get("download_samples_server")
+    primary_samples = primary.get("samples")
+    if primary_samples is None and dl_samples_server in (None, download_servers[0] if download_servers else None):
+        primary_samples = dl_samples
+    primary_steady = compute_steady_state(
+        primary_samples,
         primary.get("download_sustained_mbps", dl_sust),
         primary.get("download_peak_mbps", dl_peak),
     )
-    sp["steady_state_download_mbps"] = steady
+    sp["steady_state_download_mbps"] = primary_steady
     if len(download_servers) != 2 or download_servers[0] == download_servers[1]:
         return sp
 
@@ -268,9 +309,11 @@ def recompute_speed_agreement_and_limit(speed_data: Dict[str, Any]) -> Dict[str,
         secondary.get("download_sustained_mbps"),
         secondary.get("download_peak_mbps"),
     )
-    if not (steady and steady > 0 and secondary_steady and secondary_steady > 0):
+    if headline_server == download_servers[1] and secondary_steady and secondary_steady > 0:
+        sp["steady_state_download_mbps"] = secondary_steady
+    if not (primary_steady and primary_steady > 0 and secondary_steady and secondary_steady > 0):
         return sp
-    agree = abs(steady - secondary_steady) / max(steady, secondary_steady) <= 0.10
+    agree = abs(primary_steady - secondary_steady) / max(primary_steady, secondary_steady) <= 0.10
     sp["endpoints_agreement"] = agree
     if tool_ceiling and dl_sust > 0.5 * tool_ceiling:
         sp["probable_limit"] = "strumento"
@@ -486,26 +529,91 @@ class PerformanceTester:
 
             # Verifica secondo endpoint indipendente ad alta capacità per verifica incrociata
             dl_valid = _valid_download(dl_res)
+            dl_rate_limited = bool(dl_res.get("rate_limited"))
+            dl_status = dl_res.get("status") or _measurement_status(dl_valid, dl_rate_limited)
+            prior_errors = []
+            prior_rl_details = {}
+            attempted_dl_bytes = 0
+            attempted_dl_duration = 0.0
+            if (
+                not dl_valid
+                and dl_rate_limited
+                and not is_custom
+                and secondary_ep
+                and secondary_ep.get("host")
+                and secondary_ep["host"] != main_server
+            ):
+                from core.scan_runner import get_active_scan_context
+                scan_ctx = get_active_scan_context()
+                remaining_s = scan_ctx.remaining_collection_s() if scan_ctx is not None else None
+                if scan_ctx is None or (not scan_ctx.should_stop() and (remaining_s is None or remaining_s >= (2.0 * stream_dur + 2.0))):
+                    prior_errors = list(dl_res.get("errors") or [])
+                    attempted_dl_bytes = int(dl_res.get("total_bytes") or 0)
+                    attempted_dl_duration = float(dl_res.get("duration_s") or 0.0)
+                    prior_detail = {
+                        "download_sustained_mbps": dl_res.get("sustained_mbps"),
+                        "download_peak_mbps": dl_res.get("peak_mbps"),
+                        "valid": False,
+                        "status": dl_status,
+                        "rate_limited": True,
+                        "rate_limit_count": int(dl_res.get("rate_limit_count") or 0),
+                        "bytes": attempted_dl_bytes,
+                        "duration_s": attempted_dl_duration,
+                    }
+                    if dl_res.get("retry_after_s") is not None:
+                        prior_detail["retry_after_s"] = dl_res.get("retry_after_s")
+                    prior_rl_details[main_server] = prior_detail
+
+                    alt_ep = secondary_ep
+                    alt_host = alt_ep["host"]
+                    alt_name = alt_ep.get("name", alt_host)
+                    if progress_cb:
+                        progress_cb(t('Esecuzione test Download streaming ({0})...', alt_name), 45)
+                    dl_res, dl_loaded_rtt = self.measure_download_stream(
+                        duration=stream_dur,
+                        workers=4,
+                        idle_rtt=primary_rtt,
+                        ping_host=loaded_target_host,
+                        endpoint=alt_ep,
+                        live_cb=(lambda t, m: progress_cb('Download', 45 + int(t / stream_dur * 20), live={'dir': 'down', 'mbps': m}) if progress_cb else None)
+                    )
+                    main_server = alt_host
+                    primary_ep = alt_ep
+                    secondary_ep = None
+                    dl_valid = _valid_download(dl_res)
+                    dl_rate_limited = bool(dl_res.get("rate_limited"))
+                    dl_status = dl_res.get("status") or _measurement_status(dl_valid, dl_rate_limited)
+
             sec_data = None
             if dl_valid and secondary_ep and secondary_ep["host"] != main_server:
                 sec_data = self._measure_secondary_endpoint(endpoint=secondary_ep)
-            download_servers = [main_server]
-            server_details = {
-                main_server: {
-                    "download_sustained_mbps": dl_res.get("sustained_mbps"),
-                    "download_peak_mbps": dl_res.get("peak_mbps"),
-                    "valid": dl_valid,
-                }
+            download_servers = [main_server] + list(prior_rl_details.keys())
+            primary_detail = {
+                "download_sustained_mbps": dl_res.get("sustained_mbps"),
+                "download_peak_mbps": dl_res.get("peak_mbps"),
+                "valid": dl_valid,
             }
+            if "total_bytes" in dl_res:
+                primary_detail["bytes"] = dl_res.get("total_bytes")
+            if "duration_s" in dl_res:
+                primary_detail["duration_s"] = dl_res.get("duration_s")
+            if dl_rate_limited:
+                primary_detail["status"] = dl_status
+                primary_detail["rate_limited"] = True
+                primary_detail["rate_limit_count"] = int(dl_res.get("rate_limit_count") or 0)
+                if dl_res.get("retry_after_s") is not None:
+                    primary_detail["retry_after_s"] = dl_res.get("retry_after_s")
+            server_details = {main_server: primary_detail, **prior_rl_details}
             headline_rule = "Massimo tra server validati"
             headline_dl = dl_res.get("sustained_mbps") if dl_valid else None
             headline_server = main_server
             secondary_bytes = (sec_data or {}).get("total_bytes", 0)
             secondary_duration = (sec_data or {}).get("duration_s", 0.0)
+            secondary_errors = []
             sec_host = (sec_data or {}).get("server")
             if sec_host and sec_host != main_server:
                 download_servers.append(sec_host)
-                server_details[sec_host] = {
+                sec_detail = {
                     "download_sustained_mbps": sec_data.get("sustained_mbps"),
                     "download_peak_mbps": sec_data.get("peak_mbps"),
                     "samples": sec_data.get("samples"),
@@ -513,7 +621,27 @@ class PerformanceTester:
                     "bytes": secondary_bytes,
                     "duration_s": secondary_duration,
                 }
-                if server_details[sec_host]["valid"] and sec_data["sustained_mbps"] > headline_dl:
+                if sec_data.get("status") is not None:
+                    sec_detail["status"] = sec_data.get("status")
+                if sec_data.get("rate_limited"):
+                    sec_detail["rate_limited"] = True
+                    sec_detail["rate_limit_count"] = int(sec_data.get("rate_limit_count") or 0)
+                    if sec_data.get("retry_after_s") is not None:
+                        sec_detail["retry_after_s"] = sec_data.get("retry_after_s")
+                    sec_err = {
+                        "direction": "down",
+                        "server": sec_host,
+                        "status": 429,
+                        "reason": "Too Many Requests",
+                        "error": sec_data.get("error") or "HTTP 429 Too Many Requests",
+                    }
+                    if sec_data.get("retry_after_s") is not None:
+                        sec_err["retry_after_s"] = sec_data.get("retry_after_s")
+                    secondary_errors.append(sec_err)
+                elif sec_data.get("error"):
+                    sec_detail["error"] = sec_data.get("error")
+                server_details[sec_host] = sec_detail
+                if sec_detail["valid"] and (headline_dl is None or sec_data["sustained_mbps"] > headline_dl):
                     headline_dl = sec_data["sustained_mbps"]
                     headline_server = sec_host
 
@@ -534,8 +662,8 @@ class PerformanceTester:
             other_bytes = None
             other_pct = None
             traffic_acc = None
-            total_tool_bytes = dl_res["total_bytes"] + ul_res["total_bytes"] + secondary_bytes
-            download_duration = round(dl_res["duration_s"] + secondary_duration, 2)
+            total_tool_bytes = dl_res["total_bytes"] + attempted_dl_bytes + ul_res["total_bytes"] + secondary_bytes
+            download_duration = round(dl_res["duration_s"] + attempted_dl_duration + secondary_duration, 2)
             total_dur = round(download_duration + ul_res["duration_s"], 2)
             if _HAS_PSUTIL and p_counters_before:
                 try:
@@ -558,11 +686,16 @@ class PerformanceTester:
             dl_bytes = dl_res["total_bytes"] if dl_res else 0
             ul_bytes = ul_res["total_bytes"] if ul_res else 0
             ul_valid = bool(ul_res and ul_res.get("valid", True) and ul_bytes >= _MIN_VALID_PAYLOAD_BYTES and (ul_res.get("sustained_mbps") or 0) > 0)
+            ul_rate_limited = bool(ul_res and ul_res.get("rate_limited"))
+            ul_status = (ul_res.get("status") if ul_res else None) or _measurement_status(ul_valid, ul_rate_limited)
             speed_valid = dl_valid and ul_valid
+            speed_status = _measurement_status(speed_valid, dl_rate_limited or ul_rate_limited or bool(prior_rl_details))
 
             dl_reason = None
             if not dl_valid:
-                if dl_bytes < _MIN_VALID_PAYLOAD_BYTES:
+                if dl_rate_limited:
+                    dl_reason = f"Download limitato dal server (HTTP 429, {int(dl_res.get('rate_limit_count') or 0)} risposte)"
+                elif dl_bytes < _MIN_VALID_PAYLOAD_BYTES:
                     dl_mb = dl_bytes / (1024 * 1024)
                     dl_reason = f"Download insufficiente (< 2 MB trasferiti: {dl_mb:.1f} MB)"
                 else:
@@ -573,7 +706,9 @@ class PerformanceTester:
             ul_reason = None
             if not ul_valid:
                 ul_mb = ul_bytes / (1024 * 1024)
-                if ul_bytes < _MIN_VALID_PAYLOAD_BYTES:
+                if ul_rate_limited:
+                    ul_reason = f"Upload limitato dal server (HTTP 429, {int(ul_res.get('rate_limit_count') or 0)} risposte)"
+                elif ul_bytes < _MIN_VALID_PAYLOAD_BYTES:
                     ul_reason = f"Upload insufficiente (< 2 MB trasferiti: {ul_mb:.1f} MB)"
                 else:
                     ul_reason = "Upload non valido (campioni o endpoint non validi)"
@@ -585,7 +720,7 @@ class PerformanceTester:
             if ul_reason:
                 invalid_reasons.append(ul_reason)
 
-            recorded_errors = (dl_res.get("errors") or []) + (ul_res.get("errors") or [])
+            recorded_errors = prior_errors + (dl_res.get("errors") or []) + secondary_errors + (ul_res.get("errors") or [])
 
             if not speed_valid:
                 traffic_acc = None
@@ -594,41 +729,65 @@ class PerformanceTester:
 
             ceiling_warn = bool(headline_dl and tool_ceiling and (headline_dl > (0.5 * tool_ceiling)))
 
+            dl_payload = {
+                "server": main_server,
+                "valid": dl_valid,
+                "status": dl_status,
+                "invalid_reason": dl_reason,
+                "mbps": dl_res["sustained_mbps"] if dl_valid else None,
+                "peak_mbps": dl_res["peak_mbps"] if dl_valid else None,
+                "stability_pct": dl_res["stability_pct"] if dl_valid else None,
+                "bytes": dl_bytes,
+                "duration_s": dl_res["duration_s"] if dl_res else 0.0,
+                "samples": dl_res["samples"] if dl_valid else []
+            }
+            if dl_rate_limited:
+                dl_payload.update({
+                    "rate_limited": True,
+                    "rate_limit_count": int(dl_res.get("rate_limit_count") or 0),
+                    "retry_after_s": dl_res.get("retry_after_s"),
+                })
+
+            ul_payload = {
+                "server": upload_server,
+                "valid": ul_valid,
+                "status": ul_status,
+                "invalid_reason": ul_reason,
+                "mbps": ul_res["sustained_mbps"] if ul_valid else None,
+                "peak_mbps": ul_res["peak_mbps"] if ul_valid else None,
+                "stability_pct": ul_res["stability_pct"] if ul_valid else None,
+                "bytes": ul_bytes,
+                "duration_s": ul_res["duration_s"] if ul_res else 0.0,
+                "samples": ul_res["samples"] if ul_valid else []
+            }
+            if ul_rate_limited:
+                ul_payload.update({
+                    "rate_limited": True,
+                    "rate_limit_count": int(ul_res.get("rate_limit_count") or 0),
+                    "retry_after_s": ul_res.get("retry_after_s"),
+                })
+
             # Assembla risultati velocità
             speed_result.update({
                 "valid": speed_valid,
+                "status": speed_status,
                 "invalid_reason": "; ".join(invalid_reasons) if not speed_valid else None,
                 "errors": recorded_errors,
 
-                "download": {
-                    "server": main_server,
-                    "valid": dl_valid,
-                    "invalid_reason": dl_reason,
-                    "mbps": dl_res["sustained_mbps"] if dl_valid else None,
-                    "peak_mbps": dl_res["peak_mbps"] if dl_valid else None,
-                    "stability_pct": dl_res["stability_pct"] if dl_valid else None,
-                    "bytes": dl_bytes,
-                    "duration_s": dl_res["duration_s"] if dl_res else 0.0,
-                    "samples": dl_res["samples"] if dl_valid else []
-                },
-                "upload": {
-                    "server": upload_server,
-                    "valid": ul_valid,
-                    "invalid_reason": ul_reason,
-                    "mbps": ul_res["sustained_mbps"] if ul_valid else None,
-                    "peak_mbps": ul_res["peak_mbps"] if ul_valid else None,
-                    "stability_pct": ul_res["stability_pct"] if ul_valid else None,
-                    "bytes": ul_bytes,
-                    "duration_s": ul_res["duration_s"] if ul_res else 0.0,
-                    "samples": ul_res["samples"] if ul_valid else []
-                },
+                "download": dl_payload,
+                "upload": ul_payload,
 
                 "download_mbps": headline_dl if dl_valid else None,
                 "download_peak_mbps": server_details[headline_server]["download_peak_mbps"] if dl_valid else None,
                 "download_stability_pct": dl_res["stability_pct"] if dl_valid and headline_server == main_server else None,
-                "bytes_downloaded": dl_bytes + secondary_bytes,
+                "bytes_downloaded": dl_bytes + attempted_dl_bytes + secondary_bytes,
                 "download_duration_s": download_duration,
-                "download_samples": dl_res["samples"] if dl_valid else [],
+                "download_samples": (
+                    (sec_data.get("samples") or [])
+                    if (dl_valid and headline_server != main_server and sec_data is not None)
+                    else (dl_res["samples"] if dl_valid else [])
+                ),
+                "download_samples_server": headline_server if dl_valid else None,
 
                 "upload_mbps": ul_res["sustained_mbps"] if ul_valid else None,
                 "upload_peak_mbps": ul_res["peak_mbps"] if ul_valid else None,
@@ -1011,20 +1170,32 @@ class PerformanceTester:
         lock = threading.Lock()
         counter = [0]
         stream_errors = []
-        ctx = ssl.create_default_context()
+        backoff_until = [0.0]
+        rate_limit_count = [0]
+        max_retry_after: List[Optional[float]] = [None]
+        rate_limit_stopped = [False]
+        error_count = [0]
+        ssl_ctx = ssl.create_default_context()
         CH = 128 * 1024
         endpoint = endpoint or {}
         host = endpoint.get("host", self.speed_host)
         port = endpoint.get("port", self.speed_port)
         scheme = endpoint.get("scheme", self.speed_scheme)
+        t0_ref = [0.0]
 
         def connect():
             if scheme == "http":
                 conn = http.client.HTTPConnection(host, port, timeout=5)
             else:
-                conn = http.client.HTTPSConnection(host, port, timeout=5, context=ctx)
+                conn = http.client.HTTPSConnection(host, port, timeout=5, context=ssl_ctx)
             conn.connect()
             return conn
+
+        def record_dl_error(entry):
+            with lock:
+                error_count[0] += 1
+                if len(stream_errors) < 20:
+                    stream_errors.append(entry)
 
         def download_worker():
             buf = bytearray(CH)
@@ -1033,13 +1204,19 @@ class PerformanceTester:
             is_dynamic = endpoint.get("is_dynamic", getattr(self, "speed_is_dynamic", True))
             conn = None
             while not stop_event.is_set():
+                with lock:
+                    if rate_limit_stopped[0]:
+                        break
+                    wait_s = backoff_until[0] - time.perf_counter()
+                if wait_s > 0:
+                    stop_event.wait(min(wait_s, 0.25))
+                    continue
                 if conn is None:
                     try:
                         conn = connect()
                     except Exception as e:
-                        with lock:
-                            stream_errors.append({"direction": "down", "error": f"{type(e).__name__}: {e}"})
-                        time.sleep(0.1)
+                        record_dl_error({"direction": "down", "server": host, "error": f"{type(e).__name__}: {e}"})
+                        stop_event.wait(0.1)
                         continue
                 try:
                     req_path = f"/__down?bytes={req_size}" if is_dynamic else path_tmpl
@@ -1050,22 +1227,50 @@ class PerformanceTester:
                     conn.request("GET", req_path, headers=headers)
                     resp = conn.getresponse()
                     if resp.status not in (200, 206):
+                        retry_after_s = None
+                        if resp.status == 429:
+                            retry_after_s = _parse_retry_after(resp.getheader("Retry-After"))
                         err_entry = {
                             "direction": "down",
+                            "server": host,
                             "status": resp.status,
                             "reason": resp.reason,
                             "error": f"HTTP {resp.status} {resp.reason}"
                         }
-                        with lock:
-                            stream_errors.append(err_entry)
-                        if resp.status in (429, 403) and req_size > 1_000_000:
-                            req_size = 1_000_000
+                        if retry_after_s is not None:
+                            err_entry["retry_after_s"] = retry_after_s
+                        record_dl_error(err_entry)
                         try:
                             conn.close()
                         except Exception:
                             pass
                         conn = None
-                        time.sleep(0.3)
+                        if resp.status == 429:
+                            now_p = time.perf_counter()
+                            with lock:
+                                rate_limit_count[0] += 1
+                                if retry_after_s is not None:
+                                    prev = max_retry_after[0]
+                                    max_retry_after[0] = retry_after_s if prev is None else max(prev, retry_after_s)
+                                remaining = max(0.0, duration - (now_p - t0_ref[0])) if t0_ref[0] > 0 else duration
+                                # Honor server Retry-After; avoid repeated requests to a rate-limiting endpoint.
+                                if (retry_after_s is not None and retry_after_s >= remaining) or rate_limit_count[0] >= 2:
+                                    rate_limit_stopped[0] = True
+                                    stop_event.set()
+                                    break
+                                delay = retry_after_s if retry_after_s is not None else 1.0
+                                if delay >= remaining:
+                                    rate_limit_stopped[0] = True
+                                    stop_event.set()
+                                    break
+                                backoff_until[0] = max(backoff_until[0], now_p + delay)
+                            if is_dynamic and req_size > 1_000_000:
+                                req_size = 1_000_000
+                            stop_event.wait(min(delay, 0.25))
+                            continue
+                        if resp.status == 403 and is_dynamic and req_size > 1_000_000:
+                            req_size = 1_000_000
+                        stop_event.wait(0.3)
                         continue
 
                     while not stop_event.is_set():
@@ -1085,15 +1290,14 @@ class PerformanceTester:
                         conn = None
 
                 except Exception as e:
-                    with lock:
-                        stream_errors.append({"direction": "down", "error": f"{type(e).__name__}: {e}"})
+                    record_dl_error({"direction": "down", "server": host, "error": f"{type(e).__name__}: {e}"})
                     if conn:
                         try:
                             conn.close()
                         except Exception:
                             pass
                         conn = None
-                    time.sleep(0.1)
+                    stop_event.wait(0.1)
 
             if conn:
                 try:
@@ -1112,35 +1316,39 @@ class PerformanceTester:
                 time.sleep(0.2)
 
         from core.scan_runner import get_active_scan_context, spawn_daemon_thread
-        ctx = get_active_scan_context()
+        scan_ctx = get_active_scan_context()
         target = download_worker
         t0 = time.perf_counter()
-        threads = [spawn_daemon_thread(target, ctx=ctx) for _ in range(workers)]
+        t0_ref[0] = t0
+        threads = [spawn_daemon_thread(target, ctx=scan_ctx) for _ in range(workers)]
         for th in threads:
             th.start()
-        spawn_daemon_thread(loaded_pinger, ctx=ctx).start()
+        spawn_daemon_thread(loaded_pinger, ctx=scan_ctx).start()
 
         series = [(0.0, 0)]
         worker_limit = 8 if idle_rtt is not None and idle_rtt > 15.0 else 6
         while True:
-            time.sleep(0.2)
+            stop_event.wait(0.2)
             now = time.perf_counter() - t0
             with lock:
                 cur = counter[0]
+                is_rl_stopped = rate_limit_stopped[0]
+                rl_seen = rate_limit_count[0] > 0
             last_t, last_b = series[-1]
             rate = ((cur - last_b) * 8.0) / ((now - last_t) * 1e6) if now > last_t else 0.0
             series.append((now, cur))
             if live_cb:
                 live_cb(round(now, 1), round(rate, 1))
 
-            # Detect a fast link from an interval without averaging in TCP startup.
-            if rate > 100.0 and 0.4 <= now < duration - 1.0:
+            # Detect a fast link from an interval without averaging in TCP startup,
+            # but never scale up workers against a rate-limiting endpoint.
+            if not rl_seen and not is_rl_stopped and rate > 100.0 and 0.4 <= now < duration - 1.0:
                 for _ in range(worker_limit - len(threads)):
-                    extra_th = spawn_daemon_thread(target, ctx=ctx)
+                    extra_th = spawn_daemon_thread(target, ctx=scan_ctx)
                     threads.append(extra_th)
                     extra_th.start()
 
-            if now >= duration or (ctx is not None and ctx.should_stop()):
+            if is_rl_stopped or stop_event.is_set() or now >= duration or (scan_ctx is not None and scan_ctx.should_stop()):
                 stop_event.set()
                 break
 
@@ -1148,8 +1356,19 @@ class PerformanceTester:
 
         stats = self._summarize_stream(series, warmup, series[-1][0])
         loaded = round(statistics.median(loaded_rtts), 2) if loaded_rtts else None
-        stats.update({"total_bytes": series[-1][1], "duration_s": round(series[-1][0], 2), "errors": list(stream_errors)})
+        rl_flag = rate_limit_count[0] > 0
+        stats.update({
+            "total_bytes": series[-1][1],
+            "duration_s": round(series[-1][0], 2),
+            "errors": list(stream_errors),
+            "error_count": error_count[0],
+            "rate_limited": rl_flag,
+            "rate_limit_count": rate_limit_count[0],
+            "retry_after_s": max_retry_after[0],
+            "server": host,
+        })
         stats["valid"] = _valid_download(stats)
+        stats["status"] = _measurement_status(stats["valid"], rl_flag)
         return stats, loaded
 
     def measure_download_stream(self, duration: float = 8.0, workers: int = 4, idle_rtt: float = 15.0, ping_host: str = "1.1.1.1", live_cb=None, endpoint=None):
@@ -1189,20 +1408,29 @@ class PerformanceTester:
         worker_count = max(1, min(6, int(workers))) if workers is not None else self._upload_workers(
             download_mbps, link_speed_mbps)
         warm = max(1.0, min(1.5, getattr(self, "warmup_duration", 1.5)))
-        ctx = ssl.create_default_context()
+        ssl_ctx = ssl.create_default_context()
         stop = threading.Event()
         started = threading.Event()
         lock = threading.Lock()
-        state = {"start": None, "bytes": 0, "accepted": 0}
+        state = {"start": None, "bytes": 0, "accepted": 0, "error_count": 0,
+                 "rate_limit_count": 0, "retry_after_s": None, "rate_limited": False}
         errors, active, loaded_rtts = [], set(), []
         response_timeouts = []
         write_timeout = None
         healthy_workers = set()
 
-        def record_error(error):
+        def record_error(error, status=None, reason=None, retry_after_s=None):
             with lock:
+                state["error_count"] += 1
                 if len(errors) < 20:
-                    errors.append({"direction": "up", "error": str(error)})
+                    entry = {"direction": "up", "server": self.speed_host, "error": str(error)}
+                    if status is not None:
+                        entry["status"] = status
+                    if reason is not None:
+                        entry["reason"] = reason
+                    if retry_after_s is not None:
+                        entry["retry_after_s"] = retry_after_s
+                    errors.append(entry)
 
         def worker():
             nonlocal write_timeout
@@ -1214,7 +1442,7 @@ class PerformanceTester:
                     try:
                         if conn is None:
                             cls = http.client.HTTPConnection if self.speed_scheme == "http" else http.client.HTTPSConnection
-                            kwargs = {} if self.speed_scheme == "http" else {"context": ctx}
+                            kwargs = {} if self.speed_scheme == "http" else {"context": ssl_ctx}
                             conn = cls(self.speed_host, self.speed_port, timeout=2.0, **kwargs)
                             conn.connect()
                             with lock:
@@ -1284,9 +1512,20 @@ class PerformanceTester:
                                 healthy_workers.add(threading.get_ident())
                             body_len = body_limit
                         else:
+                            retry_after_s = _parse_retry_after(resp.getheader("Retry-After")) if status == 429 else None
                             with lock:
                                 healthy_workers.discard(threading.get_ident())
-                            record_error("HTTP {} {}".format(status, resp.reason))
+                                if status == 429:
+                                    state["rate_limited"] = True
+                                    state["rate_limit_count"] += 1
+                                    if retry_after_s is not None:
+                                        prev = state["retry_after_s"]
+                                        state["retry_after_s"] = retry_after_s if prev is None else max(prev, retry_after_s)
+                            record_error("HTTP {} {}".format(status, resp.reason),
+                                         status=status, reason=resp.reason, retry_after_s=retry_after_s)
+                            if status == 429:
+                                stop.set()
+                                break
                             if status == 413 and body_len > 256 * 1024:
                                 body_limit = body_len = max(256 * 1024, body_len // 2)
                             else:
@@ -1328,18 +1567,18 @@ class PerformanceTester:
                 stop.wait(0.2)
 
         from core.scan_runner import ScanThreadPoolExecutor, get_active_scan_context, spawn_daemon_thread
-        ctx = get_active_scan_context()
-        pool = ScanThreadPoolExecutor(max_workers=6, ctx=ctx)
+        scan_ctx = get_active_scan_context()
+        pool = ScanThreadPoolExecutor(max_workers=6, ctx=scan_ctx)
         futures = [pool.submit(worker) for _ in range(worker_count)]
         series = [(0.0, 0)]
         try:
             # Bound readiness independently from the eight-second transfer window.
             setup_deadline = time.perf_counter() + 5.0
             while not started.wait(0.05):
-                if time.perf_counter() >= setup_deadline or all(f.done() for f in futures) or (ctx is not None and ctx.should_stop()):
+                if time.perf_counter() >= setup_deadline or all(f.done() for f in futures) or (scan_ctx is not None and scan_ctx.should_stop()):
                     break
-            if started.is_set() and not (ctx is not None and ctx.should_stop()):
-                spawn_daemon_thread(pinger, ctx=ctx).start()
+            if started.is_set() and not (scan_ctx is not None and scan_ctx.should_stop()):
+                spawn_daemon_thread(pinger, ctx=scan_ctx).start()
                 last_t, last_b = 0.0, 0
                 while True:
                     with lock:
@@ -1352,7 +1591,7 @@ class PerformanceTester:
                     if live_cb:
                         live_cb(round(now, 1), round(rate, 1))
                     last_t, last_b = now, cur
-                    if now >= duration or all(f.done() for f in futures) or (ctx is not None and ctx.should_stop()):
+                    if now >= duration or all(f.done() for f in futures) or (scan_ctx is not None and scan_ctx.should_stop()):
                         break
         finally:
             with lock:
@@ -1364,7 +1603,7 @@ class PerformanceTester:
                     conn.sock.shutdown(socket.SHUT_RDWR)
                 except (OSError, AttributeError):
                     pass
-            if ctx is not None and ctx.should_stop():
+            if scan_ctx is not None and scan_ctx.should_stop():
                 pool.shutdown(wait=False, cancel_futures=True)
             else:
                 pool.shutdown(wait=True)
@@ -1382,8 +1621,12 @@ class PerformanceTester:
             if write_timeout is not None:
                 errors.append(write_timeout)
             errors.extend(response_timeouts)
+        rl_flag = bool(state["rate_limited"])
         stats.update(total_bytes=series[-1][1], duration_s=round(series[-1][0], 2), server=self.speed_host,
-                     errors=errors, valid=valid,
+                     errors=errors, error_count=state["error_count"], valid=valid,
+                     status=_measurement_status(valid, rl_flag),
+                     rate_limited=rl_flag, rate_limit_count=state["rate_limit_count"],
+                     retry_after_s=state["retry_after_s"],
                      invalid_reason=None if valid else "Upload payload or endpoint validation insufficient",
                      workers=worker_count, chunk_size=chunk_size, post_body_size=post_body_size,
                      completed_requests=state["accepted"])
@@ -1460,7 +1703,7 @@ class PerformanceTester:
         server_host = (endpoint.get("host") if endpoint else None) or "nbg1-speed.hetzner.com"
         try:
             t0 = time.perf_counter()
-            req = urllib.request.Request(url, headers={"User-Agent": "NetProbe/3.0", "Range": "bytes=0-20971519"})
+            req = urllib.request.Request(url, headers={"User-Agent": "NetProbe/3.0", "Range": "bytes=0-104857599"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 total = 0
                 samples = []
@@ -1495,6 +1738,20 @@ class PerformanceTester:
                         "sustained_mbps": sustained, "peak_mbps": peak, "samples": samples,
                         "server": server_host, "total_bytes": total, "duration_s": round(dt, 2),
                     }
+        except urllib.error.HTTPError as exc:
+            retry_after_s = _parse_retry_after(exc.headers.get("Retry-After") if exc.headers else None)
+            code = exc.code
+            reason = exc.reason
+            exc.close()
+            if code == 429:
+                return {
+                    "sustained_mbps": 0.0, "peak_mbps": 0.0, "samples": [],
+                    "server": server_host, "total_bytes": 0, "duration_s": 0.0,
+                    "valid": False, "status": "invalid", "rate_limited": True,
+                    "rate_limit_count": 1,
+                    "retry_after_s": retry_after_s,
+                    "error": f"HTTP {code} {reason}",
+                }
         except Exception:
             pass
         return None

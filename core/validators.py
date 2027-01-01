@@ -252,7 +252,7 @@ def validate_scan_results(data: Dict[str, Any]) -> Dict[str, Any]:
             issues.append({"field": f"performance.latency_targets.{t_name}.loss", "issue": reason_loss, "raw_value": t_data.get("packet_loss_pct")})
             t_data["packet_loss_pct"] = None
 
-    # 7. Throughput sostenuto <= picco
+    # 7. Throughput sostenuto <= picco e rate limiting (HTTP 429)
     speed = perf.get("speed", {})
     ok_dl, reason_dl = validate_throughput(speed.get("download_mbps"), speed.get("download_peak_mbps"))
     if not ok_dl:
@@ -261,6 +261,53 @@ def validate_scan_results(data: Dict[str, Any]) -> Dict[str, Any]:
     ok_ul, reason_ul = validate_throughput(speed.get("upload_mbps"), speed.get("upload_peak_mbps"))
     if not ok_ul:
         issues.append({"field": "performance.speed.upload", "issue": reason_ul, "raw_value": [speed.get("upload_mbps"), speed.get("upload_peak_mbps")]})
+
+    flagged_invalid_dir = False
+    for direction in ("download", "upload"):
+        dir_data = speed.get(direction) or {}
+        if not isinstance(dir_data, dict):
+            continue
+        if dir_data.get("rate_limited"):
+            rl_count = int(dir_data.get("rate_limit_count") or 0)
+            issues.append({
+                "field": f"performance.speed.{direction}",
+                "issue": f"{direction.capitalize()} limitato dal server (HTTP 429, {rl_count} risposte)",
+                "raw_value": {"status": dir_data.get("status"), "rate_limit_count": rl_count, "retry_after_s": dir_data.get("retry_after_s")},
+            })
+            if dir_data.get("valid") is False:
+                flagged_invalid_dir = True
+        elif dir_data.get("valid") is False:
+            flagged_invalid_dir = True
+            reason = dir_data.get("invalid_reason") or speed.get("invalid_reason") or f"{direction.capitalize()} non valido"
+            issues.append({
+                "field": f"performance.speed.{direction}",
+                "issue": reason,
+                "raw_value": {
+                    "status": dir_data.get("status") or "invalid",
+                    "bytes": dir_data.get("bytes"),
+                    "duration_s": dir_data.get("duration_s"),
+                },
+            })
+
+    server_details = speed.get("server_details") or {}
+    if isinstance(server_details, dict):
+        primary_dl_host = (speed.get("download") or {}).get("server") if isinstance(speed.get("download"), dict) else None
+        for host, detail in server_details.items():
+            if not isinstance(detail, dict) or not detail.get("rate_limited") or host == primary_dl_host:
+                continue
+            rl_count = int(detail.get("rate_limit_count") or 0)
+            issues.append({
+                "field": f"performance.speed.server_details.{host}",
+                "issue": f"Endpoint secondario {host} limitato dal server (HTTP 429, {rl_count} risposte)",
+                "raw_value": {"status": detail.get("status"), "rate_limit_count": rl_count, "retry_after_s": detail.get("retry_after_s")},
+            })
+
+    if (speed.get("valid") is False or speed.get("status") == "invalid") and not flagged_invalid_dir:
+        issues.append({
+            "field": "performance.speed",
+            "issue": speed.get("invalid_reason") or "Speed test non valido",
+            "raw_value": {"status": speed.get("status") or "invalid", "valid": speed.get("valid")},
+        })
 
     # 8. IP pubblico non privato
     pub_v4 = wan.get("public_ipv4")
