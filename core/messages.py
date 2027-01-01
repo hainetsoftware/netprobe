@@ -771,6 +771,8 @@ ENGLISH = {
     'Tema': 'Theme',
     'Tempo Minimo Luce in Fibra': 'Minimum Fiber Propagation Time',
     'Tempo Risoluzione DNS Locale': 'Local DNS Resolution Time',
+    'Calcolo…': 'Calculating…',
+    'Tempo: {0:<6} / ETA: {1}': 'Time: {0:<6} / ETA: {1}',
     'Tempo: {0:<6} / ETA: ~{1}': 'Time: {0:<6} / ETA: ~{1}',
     'Test Velocità: N/D (Scansione Rapida)': 'Speed Test: N/A (Quick Scan)',
     'Test chunked su CDN': 'CDN Streaming Test',

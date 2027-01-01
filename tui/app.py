@@ -16,6 +16,7 @@ import sqlite3
 import logging
 import threading
 from core.ingestion import ingest_report
+from core.scan_eta import ScanEtaEstimator
 from core.scan_runner import FULL_SCAN_DEADLINE_S, run_full_scan, stage_label
 from core.storage import StorageManager, THEMES
 from ui.menu import ManagementMenu
@@ -162,6 +163,7 @@ class NetProbeTUIApp(App):
         self._scan_progress = 0
         self._scan_run_id = 0
         self._scan_cancel_event: Optional[threading.Event] = None
+        self._scan_eta: Optional[ScanEtaEstimator] = None
         for custom_theme in CUSTOM_THEMES:
             self.register_theme(custom_theme)
         try:
@@ -336,6 +338,11 @@ class NetProbeTUIApp(App):
         self._cancel_active_scan()
         self.scan_start_time = time.monotonic()
         self._scan_quick = quick
+        self._scan_eta = ScanEtaEstimator(
+            quick=quick,
+            started_monotonic=self.scan_start_time,
+            deadline_s=(None if quick else self.scan_deadline_s),
+        )
         self._scan_status_message = t('Avvio scansione...')
         self._scan_progress = 0
         self._scan_run_id += 1
@@ -356,6 +363,7 @@ class NetProbeTUIApp(App):
             self._scan_cancel_event = None
         self._scan_run_id += 1
         self._stop_scan_timer()
+        self._scan_eta = None
         self.is_scanning = False
 
     @staticmethod
@@ -364,22 +372,33 @@ class NetProbeTUIApp(App):
         return f"{total // 60:02d}:{total % 60:02d}"
 
     def _update_scan_timer(self) -> None:
-        """Refresh elapsed and baseline ETA while the scan worker is active."""
+        """Refresh elapsed time and dynamic ETA while the scan worker is active."""
         if not self.is_scanning or self.scan_start_time is None:
             self._stop_scan_timer()
             return
-        elapsed = max(0.0, time.monotonic() - self.scan_start_time)
-        estimated_total = 8 if self._scan_quick else 40
-        eta = max(0, estimated_total - int(elapsed))
+        now = time.monotonic()
+        elapsed = max(0.0, now - self.scan_start_time)
+        if self._scan_eta is None:
+            self._scan_eta = ScanEtaEstimator(
+                quick=self._scan_quick,
+                started_monotonic=self.scan_start_time,
+                deadline_s=(None if self._scan_quick else self.scan_deadline_s),
+            )
+        eta_seconds = self._scan_eta.display_seconds(now)
         phase = self._scan_status_message or t('Avvio scansione...')
         # A Rich group retains the text's overflow settings across Textual versions.
         self.query_one("#status-label", Label).update(
             Group(Text(t('[● SCANNING] Fase: {0} ({1}%)', phase, self._scan_progress), no_wrap=True, overflow="ellipsis"))
         )
         timing = self.query_one("#status-eta", Label)
-        timing.update(
-            t('Tempo: {0:<6} / ETA: ~{1}', self._format_duration(elapsed), self._format_duration(eta))
-        )
+        if eta_seconds is None:
+            timing.update(
+                t('Tempo: {0:<6} / ETA: {1}', self._format_duration(elapsed), t('Calcolo…'))
+            )
+        else:
+            timing.update(
+                t('Tempo: {0:<6} / ETA: ~{1}', self._format_duration(elapsed), self._format_duration(eta_seconds))
+            )
 
     def _stop_scan_timer(self) -> None:
         if self._scan_timer is not None:
@@ -427,6 +446,11 @@ class NetProbeTUIApp(App):
             msg = f"{phase}{live_str}"
             self.call_from_thread(self._on_scan_progress, msg, pct, run_id)
 
+        def stage_cb(event: str, stage_key: str, sub_pct: Optional[int] = None):
+            if cancel_event.is_set() or run_id != self._scan_run_id:
+                return
+            self.call_from_thread(self._on_scan_stage, event, stage_key, sub_pct, run_id)
+
         try:
             full_report = run_full_scan(
                 quick=quick,
@@ -434,6 +458,7 @@ class NetProbeTUIApp(App):
                 deadline_s=(None if quick else self.scan_deadline_s),
                 started_monotonic=started_monotonic,
                 progress_cb=progress_cb,
+                stage_cb=stage_cb,
                 cancel_event=cancel_event,
                 storage=self.storage,
                 ingest=True,
@@ -454,6 +479,11 @@ class NetProbeTUIApp(App):
         self._scan_quick = quick
         if self.scan_start_time is None:
             self.scan_start_time = time.monotonic()
+        self._scan_eta = ScanEtaEstimator(
+            quick=quick,
+            started_monotonic=self.scan_start_time,
+            deadline_s=(None if quick else self.scan_deadline_s),
+        )
         self.query_one("#btn-full", Button).disabled = True
         self.query_one("#btn-quick", Button).disabled = True
         self.query_one("#status-container").set_classes("scanning")
@@ -466,22 +496,42 @@ class NetProbeTUIApp(App):
         self._update_scan_timer()
         self._scan_timer = self.set_interval(0.2, self._update_scan_timer)
 
+    def _on_scan_stage(
+        self,
+        event: str,
+        stage_key: str,
+        sub_pct: Optional[int] = None,
+        run_id: Optional[int] = None,
+    ):
+        if run_id is not None and run_id != self._scan_run_id:
+            return
+        if self._scan_eta is not None:
+            self._scan_eta.on_stage_event(event, stage_key, sub_pct=sub_pct, now=time.monotonic())
+        self._update_scan_timer()
+
     def _on_scan_progress(self, msg: str, pct: int, run_id: Optional[int] = None):
         if run_id is not None and run_id != self._scan_run_id:
             return
         self._scan_status_message = msg
         self._scan_progress = pct
+        if self._scan_eta is not None:
+            self._scan_eta.on_progress(pct, now=time.monotonic())
         self.query_one("#progress-bar", ProgressBar).update(progress=pct)
         self._update_scan_timer()
 
     def _on_scan_success(self, report: Dict[str, Any], run_id: Optional[int] = None):
         if run_id is not None and run_id != self._scan_run_id:
             return
-        elapsed = time.monotonic() - self.scan_start_time if self.scan_start_time is not None else 0
-        self._stop_scan_timer()
-        self.is_scanning = False
+        if self._scan_eta is not None:
+            now = time.monotonic()
+            self._scan_eta.on_stage_event("done", "estimations", now=now)
+            self._scan_eta.on_stage_event("start", "apply", now=now)
         self.scan_data = report
         self._apply_scan_data(report)
+        elapsed = time.monotonic() - self.scan_start_time if self.scan_start_time is not None else 0
+        self._stop_scan_timer()
+        self._scan_eta = None
+        self.is_scanning = False
         self.query_one("#btn-full", Button).disabled = False
         self.query_one("#btn-quick", Button).disabled = False
         self.query_one("#status-eta", Label).display = False
@@ -512,6 +562,7 @@ class NetProbeTUIApp(App):
         if run_id is not None and run_id != self._scan_run_id:
             return
         self._stop_scan_timer()
+        self._scan_eta = None
         self.is_scanning = False
         self.query_one("#btn-full", Button).disabled = False
         self.query_one("#btn-quick", Button).disabled = False

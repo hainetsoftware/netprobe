@@ -311,64 +311,89 @@ class TestTextualTUIApp(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("escape")
 
     async def test_scan_timer_updates_and_stops_on_completion(self):
-        """Verifica posizione, stime e visibilità dei tempi durante la scansione."""
+        """Verifica posizione, stato Calcolo/Calculating, stime dinamiche e reset."""
         from unittest.mock import patch
+        from core.i18n import set_language
         from tui.app import NetProbeTUIApp
         from textual.widgets import Label
 
-        for size in ((100, 30), (80, 24)):
-            with self.subTest(size=size), patch("tui.app.time") as clock:
-                app = NetProbeTUIApp(auto_scan=False)
-                async with app.run_test(size=size) as pilot:
-                    status = app.query_one("#status-label", Label)
-                    timing = app.query_one("#status-eta", Label)
-                    row = app.query_one("#status-row")
-                    self.assertFalse(timing.display)
+        for lang, calc_text, elapsed_prefix in (
+            ("it", "Calcolo…", "Tempo:"),
+            ("en", "Calculating…", "Time:"),
+        ):
+            set_language(lang)
+            try:
+                for size in ((100, 30), (80, 24), (64, 24)):
+                    with self.subTest(lang=lang, size=size), patch("tui.app.time") as clock:
+                        app = NetProbeTUIApp(auto_scan=False)
+                        async with app.run_test(size=size) as pilot:
+                            status = app.query_one("#status-label", Label)
+                            timing = app.query_one("#status-eta", Label)
+                            row = app.query_one("#status-row")
+                            self.assertFalse(timing.display)
 
-                    clock.monotonic.return_value = 112.4
-                    app.scan_start_time = 100
-                    app._on_scan_start(quick=False)
-                    app._on_scan_progress("Test Banda Download", 65)
-                    await pilot.pause()
-                    self.assertIn("Test Banda Download (65%)", status.render_line(0).text)
-                    self.assertEqual(timing.render_line(0).text.strip(), "Tempo: 00:12  / ETA: ~00:28")
-                    timing_region = timing.region
-                    self.assertEqual(timing_region.y, status.region.y)
-                    self.assertEqual(timing_region.right, row.region.right)
-                    self.assertEqual(row.region.height, 1)
+                            # Initial calculating state (cold start, no stage evidence yet)
+                            clock.monotonic.return_value = 100.2
+                            app.scan_start_time = 100.0
+                            app._on_scan_start(quick=False)
+                            await pilot.pause()
+                            calc_line = timing.render_line(0).text.strip()
+                            self.assertIn(f"ETA: {calc_text}", calc_line)
+                            self.assertTrue(calc_line.startswith(elapsed_prefix))
+                            timing_region = timing.region
+                            self.assertEqual(timing_region.y, status.region.y)
+                            self.assertEqual(timing_region.right, row.region.right)
+                            self.assertEqual(row.region.height, 1)
 
-                    clock.monotonic.return_value = 161.3
-                    app._on_scan_progress("Verifica connessione e misure di rete", 90)
-                    await pilot.pause()
-                    self.assertEqual(timing.region, timing_region)
-                    self.assertEqual(timing.render_line(0).text.strip(), "Tempo: 01:01  / ETA: ~00:00")
-                    self.assertEqual(row.region.height, 1)
-                    expected_status_end = "…" if size[0] == 80 else "misure di rete (90%)"
-                    self.assertTrue(status.render_line(0).text.rstrip().endswith(expected_status_end))
+                            # Stage completion transitions out of calculating to timed ETA
+                            clock.monotonic.return_value = 102.5
+                            app._on_scan_stage("done", "lan")
+                            app._on_scan_stage("start", "wan")
+                            app._on_scan_progress("Test Banda Download", 65)
+                            await pilot.pause()
+                            timed_line = timing.render_line(0).text.strip()
+                            self.assertNotIn(calc_text, timed_line)
+                            self.assertIn("ETA: ~", timed_line)
+                            self.assertEqual(timing.region.right, row.region.right)
+                            self.assertEqual(row.region.height, 1)
 
-                    app._on_scan_success({})
-                    await pilot.pause()
-                    self.assertIn("[OK] COMPLETATO — Scansione completata in 01:01", status.render_line(0).text)
-                    self.assertFalse(timing.display)
-                    self.assertIsNone(app._scan_timer)
+                            # Near/past 90s Full Scan deadline caps ETA at 00:00
+                            clock.monotonic.return_value = 191.3
+                            app._on_scan_progress("Verifica connessione e misure di rete", 90)
+                            await pilot.pause()
+                            self.assertEqual(timing.region.right, row.region.right)
+                            self.assertIn("ETA: ~00:00", timing.render_line(0).text.strip())
+                            self.assertEqual(row.region.height, 1)
 
-                    app.scan_start_time = 160
-                    app._on_scan_start(quick=True)
-                    await pilot.pause()
-                    self.assertEqual(timing.render_line(0).text.strip(), "Tempo: 00:01  / ETA: ~00:07")
-                    clock.monotonic.return_value = 6160
-                    app._update_scan_timer()
-                    await pilot.pause()
-                    self.assertEqual(timing.region, timing_region)
-                    self.assertEqual(timing.render_line(0).text.strip(), "Tempo: 100:00 / ETA: ~00:00")
-                    app._on_scan_error("Test: " + "Errore di rete " * 7 + "dettaglio finale")
-                    await pilot.pause()
-                    self.assertIn("[FAIL] Errore durante la scansione: Test", status.render_line(0).text)
-                    self.assertIn("dettaglio finale", " ".join(
-                        status.render_line(line).text.strip() for line in range(status.size.height)
-                    ))
-                    self.assertFalse(timing.display)
-                    self.assertIsNone(app._scan_timer)
+                            app._on_scan_success({})
+                            await pilot.pause()
+                            self.assertFalse(timing.display)
+                            self.assertIsNone(app._scan_timer)
+                            self.assertIsNone(app._scan_eta)
+
+                            # Second scan resets back to calculating state cleanly
+                            clock.monotonic.return_value = 200.1
+                            app.scan_start_time = 200.0
+                            app._on_scan_start(quick=True)
+                            await pilot.pause()
+                            self.assertIn(f"ETA: {calc_text}", timing.render_line(0).text.strip())
+                            self.assertEqual(timing.region.right, row.region.right)
+
+                            clock.monotonic.return_value = 6200.0
+                            app._update_scan_timer()
+                            await pilot.pause()
+                            self.assertIn("100:00", timing.render_line(0).text.strip())
+                            app._on_scan_error("Test: " + "Errore di rete " * 7 + "dettaglio finale")
+                            await pilot.pause()
+                            self.assertIn("Test", status.render_line(0).text)
+                            self.assertIn("dettaglio finale", " ".join(
+                                status.render_line(line).text.strip() for line in range(status.size.height)
+                            ))
+                            self.assertFalse(timing.display)
+                            self.assertIsNone(app._scan_timer)
+                            self.assertIsNone(app._scan_eta)
+            finally:
+                set_language()
 
     async def test_tui_responsive_viewports_mount(self):
         """Le viste montano senza errori sia alle dimensioni minime sia widescreen."""

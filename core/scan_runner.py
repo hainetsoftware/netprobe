@@ -315,6 +315,7 @@ def run_full_scan(
     reserve_s: Optional[float] = None,
     started_monotonic: Optional[float] = None,
     progress_cb: Optional[Callable[[str, int, Optional[Dict[str, Any]]], None]] = None,
+    stage_cb: Optional[Callable[[str, str, Optional[int]], None]] = None,
     cancel_event: Optional[threading.Event] = None,
     storage: Any = None,
     ingest: bool = True,
@@ -346,6 +347,33 @@ def run_full_scan(
     )
     progress = _MonotonicProgress(progress_cb, ctx)
 
+    def _emit_stage(event: str, stage_key: str, sub_pct: Optional[int] = None) -> None:
+        if stage_cb is None or ctx.is_cancelled() or ctx.finalized.is_set():
+            return
+        try:
+            stage_cb(event, stage_key, sub_pct)
+        except Exception:
+            pass
+
+    def _make_stage_progress_cb(
+        stage_key: str,
+        start_pct: int,
+        end_pct: int,
+        *,
+        use_sub_pct: bool = True,
+    ) -> Optional[Callable[[str, int, Optional[Dict[str, Any]]], None]]:
+        if progress_cb is None and stage_cb is None:
+            return None
+        mapped_cb = progress.stage_cb(start_pct, end_pct) if progress_cb is not None else None
+
+        def _cb(phase: str, sub_pct: int, live: Optional[Dict[str, Any]] = None) -> None:
+            bounded = max(0, min(100, int(sub_pct)))
+            _emit_stage("progress", stage_key, bounded if use_sub_pct else None)
+            if mapped_cb is not None:
+                mapped_cb(phase, bounded, live)
+
+        return _cb
+
     sys_summary = core.platform_info.get_system_summary()
 
     completed_stages: List[str] = []
@@ -361,6 +389,7 @@ def run_full_scan(
 
     # 1. LAN Scanner
     progress.emit(t("Scansione hardware LAN, Wi-Fi e switch..."), 5)
+    _emit_stage("start", "lan")
     t_stage = time.monotonic()
     ok, res, stage_timed_out, stage_err = _run_stage(
         lambda: core.lan_scanner.LanScanner().scan_all(quick_scan=quick),
@@ -370,11 +399,13 @@ def run_full_scan(
     if ok and isinstance(res, dict):
         lan_data = res
         completed_stages.append("lan")
+        _emit_stage("done", "lan")
     else:
         timed_out = timed_out or stage_timed_out
         if stage_err is not None:
             stage_errors["lan"] = stage_err
         incomplete_stages.append("lan")
+        _emit_stage("failed" if stage_err is not None else "skipped", "lan")
 
     p_iface = lan_data.get("primary_interface") or {}
     local_ip = p_iface.get("ipv4")
@@ -386,17 +417,21 @@ def run_full_scan(
         # IXP still runs after WAN completes so it receives wan_data and avoids concurrent burst interference.
         if not ctx.should_stop():
             progress.emit(t("Interrogazione WAN, STUN RFC 5389 e CGNAT..."), 20)
-            perf_cb = progress.stage_cb(20, 55) if progress_cb else None
+            perf_cb = _make_stage_progress_cb("performance", 20, 55)
 
             def _run_wan_timed():
+                _emit_stage("start", "wan")
                 t0 = time.monotonic()
                 res = _run_stage(
                     lambda: core.wan_probe.WanProbe().probe_all(local_ip=local_ip, gateway_ip=gateway_ip),
                     ctx,
                 )
-                return res, round(time.monotonic() - t0, 3)
+                dur = round(time.monotonic() - t0, 3)
+                _emit_stage("done" if (res[0] and isinstance(res[1], dict)) else ("failed" if res[3] is not None else "skipped"), "wan")
+                return res, dur
 
             def _run_perf_timed():
+                _emit_stage("start", "performance")
                 t0 = time.monotonic()
                 res = _run_stage(
                     lambda: core.performance.PerformanceTester().test_all(
@@ -406,7 +441,9 @@ def run_full_scan(
                     ),
                     ctx,
                 )
-                return res, round(time.monotonic() - t0, 3)
+                dur = round(time.monotonic() - t0, 3)
+                _emit_stage("done" if (res[0] and isinstance(res[1], dict)) else ("failed" if res[3] is not None else "skipped"), "performance")
+                return res, dur
 
             with ScanThreadPoolExecutor(max_workers=2, ctx=ctx) as pool:
                 f_wan = pool.submit(_run_wan_timed)
@@ -428,12 +465,14 @@ def run_full_scan(
         else:
             timed_out = timed_out or ctx.is_collection_expired()
             incomplete_stages.append("wan")
+            _emit_stage("skipped", "wan")
             perf_result_tuple = None
 
         # IXP & Traceroute (depends on wan_data)
         if not ctx.should_stop():
             progress.emit(t("Analisi Peering IXP/PNI e burst BNG Hop 2..."), 55)
-            ixp_cb = progress.stage_cb(55, 92) if progress_cb else None
+            ixp_cb = _make_stage_progress_cb("ixp", 55, 92, use_sub_pct=False)
+            _emit_stage("start", "ixp")
             t_stage = time.monotonic()
             ok, res, stage_timed_out, stage_err = _run_stage(
                 lambda: core.ixp_analyzer.IXPAnalyzer().analyze_ixp_and_bng(
@@ -445,14 +484,17 @@ def run_full_scan(
             if ok and isinstance(res, dict):
                 ixp_data = res
                 completed_stages.append("ixp")
+                _emit_stage("done", "ixp")
             else:
                 timed_out = timed_out or stage_timed_out
                 if stage_err is not None:
                     stage_errors["ixp"] = stage_err
                 incomplete_stages.append("ixp")
+                _emit_stage("failed" if stage_err is not None else "skipped", "ixp")
         else:
             timed_out = timed_out or ctx.is_collection_expired()
             incomplete_stages.append("ixp")
+            _emit_stage("skipped", "ixp")
 
         if perf_result_tuple is not None:
             perf_ok, perf_res, perf_to, perf_err, perf_dur = perf_result_tuple
@@ -468,10 +510,12 @@ def run_full_scan(
         else:
             timed_out = timed_out or ctx.is_collection_expired()
             incomplete_stages.append("performance")
+            _emit_stage("skipped", "performance")
     else:
         # 2. WAN Probe
         if not ctx.should_stop():
             progress.emit(t("Interrogazione WAN, STUN RFC 5389 e CGNAT..."), 20)
+            _emit_stage("start", "wan")
             t_stage = time.monotonic()
             ok, res, stage_timed_out, stage_err = _run_stage(
                 lambda: core.wan_probe.WanProbe().probe_all(local_ip=local_ip, gateway_ip=gateway_ip),
@@ -481,19 +525,23 @@ def run_full_scan(
             if ok and isinstance(res, dict):
                 wan_data = res
                 completed_stages.append("wan")
+                _emit_stage("done", "wan")
             else:
                 timed_out = timed_out or stage_timed_out
                 if stage_err is not None:
                     stage_errors["wan"] = stage_err
                 incomplete_stages.append("wan")
+                _emit_stage("failed" if stage_err is not None else "skipped", "wan")
         else:
             timed_out = timed_out or ctx.is_collection_expired()
             incomplete_stages.append("wan")
+            _emit_stage("skipped", "wan")
 
         # 3. IXP & Traceroute
         if not ctx.should_stop():
             progress.emit(t("Analisi Peering IXP/PNI e burst BNG Hop 2..."), 35)
-            ixp_cb = progress.stage_cb(35, 55) if progress_cb else None
+            ixp_cb = _make_stage_progress_cb("ixp", 35, 55, use_sub_pct=False)
+            _emit_stage("start", "ixp")
             t_stage = time.monotonic()
             ok, res, stage_timed_out, stage_err = _run_stage(
                 lambda: core.ixp_analyzer.IXPAnalyzer().analyze_ixp_and_bng(
@@ -505,19 +553,23 @@ def run_full_scan(
             if ok and isinstance(res, dict):
                 ixp_data = res
                 completed_stages.append("ixp")
+                _emit_stage("done", "ixp")
             else:
                 timed_out = timed_out or stage_timed_out
                 if stage_err is not None:
                     stage_errors["ixp"] = stage_err
                 incomplete_stages.append("ixp")
+                _emit_stage("failed" if stage_err is not None else "skipped", "ixp")
         else:
             timed_out = timed_out or ctx.is_collection_expired()
             incomplete_stages.append("ixp")
+            _emit_stage("skipped", "ixp")
 
         # 4. Performance Tester
         if not ctx.should_stop():
             progress.emit(t("Misurazione latenza multi-target e bufferbloat..."), 55)
-            perf_cb = progress.stage_cb(55, 92) if progress_cb else None
+            perf_cb = _make_stage_progress_cb("performance", 55, 92)
+            _emit_stage("start", "performance")
             t_stage = time.monotonic()
             ok, res, stage_timed_out, stage_err = _run_stage(
                 lambda: core.performance.PerformanceTester().test_all(
@@ -531,18 +583,22 @@ def run_full_scan(
             if ok and isinstance(res, dict):
                 perf_data = res
                 completed_stages.append("performance")
+                _emit_stage("done", "performance")
             else:
                 timed_out = timed_out or stage_timed_out
                 if stage_err is not None:
                     stage_errors["performance"] = stage_err
                 incomplete_stages.append("performance")
+                _emit_stage("failed" if stage_err is not None else "skipped", "performance")
         else:
             timed_out = timed_out or ctx.is_collection_expired()
             incomplete_stages.append("performance")
+            _emit_stage("skipped", "performance")
 
     # 5. Final analysis, validation, provenance, and ingestion
     if not ctx.is_cancelled():
         progress.emit(t("Modellazione fisica e stime probabilistiche..."), 95)
+        _emit_stage("start", "estimations")
 
     t_analysis = time.perf_counter()
     if resolved_deadline is None:
@@ -598,6 +654,9 @@ def run_full_scan(
             core.ingestion.ingest_report(full_report, storage=storage)
         else:
             core.ingestion.ingest_report(full_report)
+
+    if not ctx.is_cancelled():
+        _emit_stage("failed" if "estimations" in stage_errors else "done", "estimations")
 
     if not ctx.is_cancelled():
         if incomplete_stages:
